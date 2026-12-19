@@ -24,6 +24,8 @@
 | 查表或受支持 DDIC/CDS 数据 | query_table(table_name, fields?, filters?, limit?) |
 | 联表与聚合 | query_sql(sql, limit?)，单条只读 ABAP SQL SELECT |
 | 客户出口/BAdI/增强 | search_enhancements(query, type?, limit?) |
+| 创建测试类 Include | create_test_include(object_uri, version, expected_revision, transport_task?, request_id) |
+| 创建全局类或接口 | create_oo_object(oo_kind: class 或 interface, name, description, package_name, transport_task?, request_id) |
 | 创建程序/Include 壳 | create_program(name, description, package_name, program_kind?, transport_task?, request_id) |
 | 创建函数组 | create_function_group(name, description, package_name, transport_task?, request_id) |
 | 创建空函数模块 | create_function_module(name, description, function_group_uri, transport_task?, request_id) |
@@ -49,6 +51,8 @@ search_enhancements 用 `*` 名称模式，type 为 all 或实时 schema 的 SMO
 
 1. 明确对象、包、变更范围及是否激活。write_enabled=false 时不因查询自动开启；需要开发变更时说明开关影响，在用户要求开启后由本地管理流程修改。
 2. object_uri 从搜索、包浏览或真实先前结果获取；source_uri 和 revision 从 read_source 获取，不拼接 /source/main，不猜任务号或 revision。先读取并审阅确切版本。
+   新建类或接口使用 `create_oo_object`，按 next_action 读取初始源码。类定义、方法实现或接口声明通过主源码修改。本地类定义、实现、宏或测试类从 `read_source` 的 `class_includes` 选择 definitions、implementations、macros 或 testclasses，使用返回的 object_uri 单独读写。空 Include 用 source 全文。用户需要单元测试且 testclasses 缺失时，先确认工具列表提供 create_test_include。使用所属类主源码的 object_uri、version 和 revision（优先 inactive）创建，按 next_action 读取生成的 Include 后再修改。已有目标直接读取，不重复创建。缺少目标时不要猜测路径。激活影响整个类，先核对所有改动，再把每份已审阅的非活动 revision 一次提交给 activate_objects。
+
 3. 小范围修改优先使用 `update_source` 的 `edits: [{old_text, new_text}]`，不要重发整个大程序；old_text 必须逐字复制已审阅原文并包含足够的唯一上下文，各片段互不重叠，均以同一份原源码为基准。插入时保留一段原文作为锚点，删除可令 new_text 为空；不做模糊匹配。source 与 edits 二选一。传入读取时的 version 和审阅过的 expected_revision，inactive 可避免多读活动源码。片段模式默认返回已校验的 inactive revision 等元数据，不返回完整源码；确需全文时指定 include_source=true。旧安装版没有这些字段时使用其实际 schema 支持的整份保存方式。每个明确意图的写操作用独立 request_id，创建、保存、激活分别用不同 ID。CLI 在发出前持久保留连接/request_id；重复调用返回 REQUEST_ALREADY_USED，不会返回旧结果，进程退出和失败后仍然有效。先核实 SAP 实际状态及日志，再考虑新的已授权写入，不删除标记或盲目换 ID。
 4. 保存与激活分开，检查 source_save：verification=passed 表示服务已读回核对未激活源码；使用返回的 inactive revision 继续语法检查或已授权激活，无需仅为拿 revision 再读取全文。需要审阅实际源码或校验失败时显式读取 inactive，处理诊断。VERSION_UNAVAILABLE 时按 next_action 显式读 active，不静默假定两个版本相同。
 5. 用户要求激活时，以当前 inactive revision 调用 activate_objects，再读 active 验证。同一授权变更涉及互相依赖的对象时，将它们及各自 revision 放在一次 objects 请求中联合激活，避免逐个激活造成依赖错误。函数组整体激活用 get_function_group 的快照 revision，并核实全部成员属于用户变更范围；组没有可直接保存的主源码。后端返回额外依赖时先核实变更范围，不自动扩展激活对象或反复重试。

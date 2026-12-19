@@ -1,3 +1,4 @@
+import { ooTarget } from './adt-uri.js';
 import { sourceUpdateFields } from './source-edit.js';
 import { z } from 'zod';
 import { qualitySchemas, qualityDescriptions } from './quality-tools.js';
@@ -48,7 +49,7 @@ export const toolSchemas = {
   run_unit_tests: qualitySchemas.run_unit_tests.extend({ ...connection, approval_id: approvalIdSchema }),
   list_source_versions: qualitySchemas.list_source_versions.extend(connection),
   compare_source_versions: qualitySchemas.compare_source_versions.extend(connection),
-  get_ddic_definition: repositorySchemas.get_ddic_definition.extend(connection),
+  get_ddic_definition: repositorySchemas.get_ddic_definition.safeExtend(connection),
   get_data_element: repositorySchemas.get_data_element.extend(connection),
   get_domain_values: repositorySchemas.get_domain_values.extend(connection),
   get_odata_service_binding: repositorySchemas.get_odata_service_binding.extend(connection),
@@ -89,6 +90,28 @@ export const toolSchemas = {
     name: z.string().regex(/^[ZY][A-Z0-9_]{0,29}$/),
     program_kind: z.enum(['report', 'include', 'module_pool', 'subroutine_pool']).default('report'),
     description: z.string().min(1).max(60),
+    package_name: packageNameSchema,
+    transport_task: transportTaskSchema,
+    request_id: requestIdSchema,
+    approval_id: approvalIdSchema
+  }).strict(),
+  create_test_include: z.object({
+    ...connection,
+    object_uri: adtUriSchema.refine(uri => {
+      const target = ooTarget(uri);
+      return target?.type === 'CLAS/OC' && target.object === uri;
+    }, 'Use the global class object URI returned by SAP'),
+    version,
+    expected_revision: z.string().regex(/^[a-f0-9]{64}$/).describe('Reviewed revision of the parent class main source.'),
+    transport_task: transportTaskSchema,
+    request_id: requestIdSchema,
+    approval_id: approvalIdSchema
+  }).strict(),
+  create_oo_object: z.object({
+    ...connection,
+    oo_kind: z.enum(['class','interface']),
+    name: z.string().regex(/^[ZY][A-Z0-9_]{0,29}$/),
+    description: z.string().trim().min(1).max(60),
     package_name: packageNameSchema,
     transport_task: transportTaskSchema,
     request_id: requestIdSchema,
@@ -166,7 +189,7 @@ export const toolSchemas = {
   }).strict(),
   create_transport_request: z.object({
     ...connection,
-    object_uri: adtUriSchema.describe('Existing or intended Program, Include, function group or function module object URI, not source/main.'),
+    object_uri: adtUriSchema.describe('Existing global class/interface or existing or intended Program, Include, function group or function module object URI, not source/main.'),
     package_name: packageNameSchema,
     description: z.string().trim().min(1).max(60),
     request_id: requestIdSchema,
@@ -204,7 +227,9 @@ const toolDescriptions: Record<ToolName, string> = {
     "advertisement; unadvertised is not proof of unavailability."),
   search_objects: 'Search SAP repository objects and return relative ADT object URIs.',
   list_package_objects: 'List package contents with a limit. Pagination is not supported in this release.',
-  read_source: 'Read the exact active or inactive main source. Keep the revision for a later update.',
+  read_source: 'Read exact active or inactive source. For classes use class_includes from the main read, then pass the listed Include URI as object_uri. Keep the revision for a later update.',
+  create_test_include: 'Create the missing ABAP Unit testclasses Include under the class lock. Read the parent class first, preferring inactive when present. Pass its object_uri, version and revision. If testclasses already exists, read that Include instead. No test code is written or activated. Follow next_action to read the generated Include before editing.',
+  create_oo_object: 'Create a Z/Y global class or interface shell without activation. Read the returned inactive object before changing its generated source using update_source.',
   create_program: ("Create a Program or Include shell. program_kind: report (default), include, module_pool or " +
     "subroutine_pool. Subject to SAP support and permissions. Does not activate. Follow returned next_action " +
     "to read the source URI and revision discovered by SAP; do not construct source paths. Do not blindly " +
@@ -218,7 +243,7 @@ const toolDescriptions: Record<ToolName, string> = {
   list_function_group_members: 'List function modules and Includes of a function group, excluding category nodes.',
   get_function_group: ("Snapshot function group members and source revisions for group activation. Pass the returned revision to " +
     "activate_objects for the group. Rejects groups exceeding 500 members."),
-  update_source: ("Save Program, Include, function module, group Include or Z/Y Dictionary structure or transparent table source with the expected revision. A Dictionary edit must preserve the name and kind. For small changes prefer edits:[{old_text,new_text}] over resending the full source. Each original fragment must match once; all edits target the original, non-overlapping source. Provide source OR edits. Include version from read_source to avoid unnecessary active reads. Edits return compact metadata by default; include_source:true requests full saved source. Full-source calls preserve their existing response by default. Does not " +
+  update_source: ("Save main source for existing global classes (CLAS/OC) and interfaces (INTF/OI), Program, Include, function module, group Include or Z/Y Dictionary structure or transparent table with the expected revision. For class local definitions, implementations, macros and testclasses, pass the discovered Include URI as object_uri. Use the main source for global methods and interfaces. A Dictionary edit must preserve the name and kind. For small changes prefer edits:[{old_text,new_text}] over resending the full source. Each original fragment must match once; all edits target the original, non-overlapping source. Provide source OR edits. Include version from read_source to avoid unnecessary active reads. Edits return compact metadata by default; include_source:true requests full saved source. Full-source calls preserve their existing response by default. Does not " +
     "activate. Inspect source_save even on errors: saved=true means SAP accepted the save, not that content " +
     "verification passed; unknown requires reading backend state. Read inactive before retrying VERIFY_FAILED, " +
     "and do not use its revision to blindly overwrite. Function modules use their own lock and ADT " +
@@ -228,7 +253,7 @@ const toolDescriptions: Record<ToolName, string> = {
     "comments must not start with reserved prefixes *\" or *\"---. SAP may normalize the definition."),
   syntax_check: 'Check the requested version and return backend diagnostics.',
   activate_objects: ("Jointly activate a reviewed set of up to 20 source objects, Z/Y Dictionary objects with a verified inactive version, or function groups. Save ALL dependent changes first, then supply each inactive revision " +
-    "or the group revision from get_function_group. All targets are version-checked before any activation is sent. Groups expand to their inactive members and container in the same request. " +
+    "or the group revision from get_function_group. Class activation affects the whole class. Select all changed class sources separately with their inactive revisions. All targets are version-checked before any activation is sent. Groups expand to their inactive members and container in the same request. " +
     "Do not list both a group and its members. No automatic dependency discovery, scope expansion, sequential fallback or rollback. " +
     "If SAP requests a preaudit confirmation, at most one second phase is sent after validating its scope. " +
     "May partially succeed; inspect per-object results/member_results even on error. Verification is passed, not_activated, mismatch or unknown. " +
@@ -250,7 +275,7 @@ export type ToolName = keyof typeof toolSchemas;
 export function toolDescription(name: ToolName): string {
   let description = toolDescriptions[name];
   if (name === 'update_source') {
-    description = ("Provide object_uri or the source_uri returned by read_source (both must match if supplied). The main " +
+    description = ("Provide object_uri or the source_uri returned by read_source (both must match if supplied). The selected " +
       "source URI is discovered under lock; expected_revision from read_source is still required. Supported " +
       "function definitions permit token-equivalent formatting only; see source_save.normalization_applied, " +
       "difference and warnings for definition comment changes. Unknown grammar falls back to strict " +
@@ -263,7 +288,7 @@ export function toolDescription(name: ToolName): string {
     description += (" If inactive returns VERSION_UNAVAILABLE, follow error.details.next_action to explicitly read active and " +
       "obtain its revision. This is not proof of activation; no silent version fallback occurs.");
   }
-  if (['create_program', 'create_ddic_object', 'create_function_group', 'create_function_module', 'update_source'].includes(name)) {
+  if (['create_program', 'create_oo_object', 'create_test_include', 'create_ddic_object', 'create_function_group', 'create_function_module', 'update_source'].includes(name)) {
     description += (" transport_task is required on each call when SAP requires change recording, including update_source of " +
       "existing objects. A task supplied earlier is NOT remembered or inherited. If omitted outside $TMP, the " +
       "service performs a read-only SAP CTS check before locking or writing: required returns " +

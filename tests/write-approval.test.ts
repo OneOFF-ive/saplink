@@ -97,7 +97,8 @@ test('controlled operations bind action, complete parameters, connection and tar
       { tool: 'run_atc', input: { connection_id, object_uri: '/sap/bc/adt/oo/classes/ztest', check_variant: 'DEFAULT', confirm_execution: true, request_id: randomUUID() } },
       { tool: 'run_unit_tests', input: { connection_id, object_uri: '/sap/bc/adt/oo/classes/ztest', confirm_execution: true, request_id: randomUUID() } },
       { tool: 'create_transport_request', input: { connection_id, object_uri: '/sap/bc/adt/programs/programs/ztest',
-        package_name: 'ZDEV', description: 'test', request_id: randomUUID() } }
+        package_name: 'ZDEV', description: 'test', request_id: randomUUID() } },
+      { tool: 'create_oo_object', input: { connection_id, oo_kind: 'interface', name: 'ZTEST', description: 'test', package_name: '$TMP', request_id: randomUUID() } }
     ];
     for (const action of actions) {
       const approval = await store.createOperation(action, target, artifact, future());
@@ -123,7 +124,8 @@ test('controlled operations bind action, complete parameters, connection and tar
       { ...actions[3], input: { ...actions[3].input, objects: [{ object_uri: '/sap/bc/adt/programs/programs/ztest', expected_revision: 'd'.repeat(64) }] } } as ControlledOperationIntent,
       { ...actions[4], input: { ...actions[4].input, check_variant: 'OTHER' } } as ControlledOperationIntent,
       { ...actions[5], input: { ...actions[5].input, max_duration: 'long' } } as ControlledOperationIntent,
-      { ...actions[6], input: { ...actions[6].input, package_name: 'ZOTHER' } } as ControlledOperationIntent
+      { ...actions[6], input: { ...actions[6].input, package_name: 'ZOTHER' } } as ControlledOperationIntent,
+      { ...actions[7], input: { ...actions[7].input, oo_kind: 'class' } } as ControlledOperationIntent
     ];
     for (let i = 0; i < actions.length; i++) {
       const approval = await store.createOperation(actions[i], target, artifact, future());

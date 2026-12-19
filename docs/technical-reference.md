@@ -4,7 +4,7 @@
 
 Windows 本地 Web 管理界面用于配置连接；AI 默认经独立 CLI 访问 SAP，Streamable HTTP MCP 服务保留为可选进阶功能。两入口复用 SAP 操作层，支持 HTTP ADT 或 RFC/JCo，不依赖 VS Code、SAP GUI 或数据库。
 
-支持多连接管理、对象搜索、源码读取、Program、Include、Function Group 与 Function Module 创建，以及主源码修改、语法检查和激活。写入默认关闭，可按连接启用。
+支持多连接管理、对象搜索、源码读取、程序、Include、函数组、函数模块、全局类和接口创建，以及主源码和类 Include 修改、语法检查和激活。写入默认关闭，可按连接启用。
 
 ## 仓库语义查询
 
@@ -53,7 +53,7 @@ npm start -- --help
 
 安装 Node.js 22.13 或更新的 LTS 版本后，双击项目根目录的 `start-ui.cmd`。脚本会在缺少依赖时安装依赖、构建项目，然后打开本地管理界面。保持启动窗口开启，关闭窗口会结束服务进程。
 
-管理界面默认使用 `http://127.0.0.1:8766/`，提供系统连接的添加、编辑、删除与测试，连接写入开关，MCP 令牌创建与撤销，以及 MCP 服务启停。MCP 默认端口仍为 8765，可在界面中设置。
+管理界面默认使用 `http://127.0.0.1:8766/`，提供系统连接的添加、编辑、删除与测试，连接写入开关，MCP 令牌创建与撤销，以及 MCP 服务启停。MCP 默认端口为 8765。系统设置中的远程访问开关默认关闭，切换时正在运行的 MCP 会在原端口重启。
 
 启动时浏览器自动获得独立的管理会话凭据；只输入裸地址会显示未授权。管理会话保存在当前标签页的 sessionStorage，页面 URL 中的会话片段会立即移除。令牌明文仅在创建窗口中显示，关闭窗口后清空；管理凭据和 MCP Bearer 令牌互不通用。
 
@@ -97,7 +97,7 @@ npm start -- serve --port 8765
 
 每个新写请求在加锁或提交业务变更前建立新会话，通过 ADT discovery 验证登录后才继续。预检失败不加锁、不写入，并丢弃该会话。锁状态异常的连接仍禁止写入，不通过重建会话绕过保护。结果中的 `write_dispatched` 表示是否已尝试提交业务变更，不代表提交成功；为 true 且结果不确定时，应查询 SAP 核实。预检之后仍可能断线，写入不自动重试。MCP 在同一运行实例内对相同写请求返回缓存结果；CLI 在请求发出前持久保留连接/request_id，后续重复请求返回 `REQUEST_ALREADY_USED`，不返回旧结果。新的写意图也必须先核实未知或部分完成的 SAP 状态。
 
-客户端 URL 必须使用 `127.0.0.1`，不能替换为 `localhost`：当前 Host 校验会拒绝后者。未提供有效令牌返回 401，Host 不匹配或携带 Origin 返回 403。
+本机默认 URL 使用 `127.0.0.1`。未提供有效令牌返回 401，Host 格式无效、命中黑名单或携带 Origin 返回 403。内网部署配置见 [运维手册](operations.md#允许公司内网访问-mcp)。
 
 `serve` 在前台运行，用 Ctrl+C 停止。CLI 服务运行期间不能添加、编辑或删除 SAP 连接；令牌可创建或撤销，撤销立即影响后续请求。MCP 端点拒绝浏览器 Origin 请求。独立 Web 管理端口仅允许本机、同源且经过管理认证的 API 调用。
 
@@ -137,7 +137,7 @@ MCP 初始化响应通过 `instructions` 提供工具选择、结果解释、版
 
 此入口不承诺全系统完整清单：ADT 可见性取决于版本与权限，特别是 SMOD/CMOD；空结果不能证明对象不存在或后端支持该类型。新 BAdI 当前以 ENHS/ENHO 容器呈现，不枚举容器内的 BAdI 元素。暂不查询事务码关联、CMOD 组件或隐式增强位置。需要这些详情时应通过 SAP 增强信息系统进一步核实。
 
-已注册：`list_connections`、`get_capabilities`、`query_table`、`query_sql`、`search_enhancements`、`search_objects`、`list_package_objects`、`read_source`、`create_program`、`create_function_group`、`create_function_module`、`list_function_group_members`、`get_function_group`、`update_source`、`syntax_check`、`activate_objects`、`list_transport_requests`、`create_transport_request`。
+已注册：`list_connections`、`get_capabilities`、`query_table`、`query_sql`、`search_enhancements`、`search_objects`、`list_package_objects`、`read_source`、`create_program`、`create_oo_object`、`create_test_include`、`create_function_group`、`create_function_module`、`list_function_group_members`、`get_function_group`、`update_source`、`syntax_check`、`activate_objects`、`list_transport_requests`、`create_transport_request`。
 
 ### 数据查询
 
@@ -175,7 +175,7 @@ SQL 必须以 SELECT 开始并包含 FROM。不接受注释、语句结束符（
 
 查询需要连接的 `allow_table_data`，不需要开启 `write_enabled`，使用连接配置中的 Client 和 SAP 用户权限。`get_capabilities.data_query` 分别提供两个接口的 discovery `advertised` 标记；未声明不等于不支持，实际查询验证可用性。数据预览请求本身返回 HTTP 404 时，只重建独立的无状态 reader 并重试一次，保留编辑会话和锁；恢复成功返回 `data.session_recovery`，操作阶段包含 `query_reader_recreated`。持续 404 或 HTTP 405/501 返回 `DATA_PREVIEW_FAILED`，保留脱敏 SAP 错误、实际失败请求路径、尝试次数和 reader 重建标记，不根据 HTTP 状态断言版本不支持。登录路径上的 404 单独保留为 `OBJECT_NOT_FOUND`，不会伪装成数据预览失败。401/403 保留认证或权限错误。查询完成和失败追加审计事件，可以用 operation_id 检索；仅记录状态、行数及恢复摘要，不记录 SQL、筛选值、返回行或原始 HTTP 数据。支持的 CDS 类型、字段语法和具体接口兼容性仍需在目标 SAP 验证。
 
-`search_objects` 的完整类型如 `PROG/P` 会精确过滤，类型族如 `PROG` 返回该族对象；`limit` 默认 100，最大 500。精确类型搜索在后端类型族结果中最多扫描 501 条，`truncated=true` 表示结果可能不完整，可缩小搜索条件。包列表排除没有 `OBJECT_URI` 的分类节点，先过滤再限量；返回后端节点字段，不提供分页游标。读取仅支持对象发现的主源码，不支持任意 include 片段选择。
+`search_objects` 的完整类型如 `PROG/P` 会精确过滤，类型族如 `PROG` 返回该族对象；`limit` 默认 100，最大 500。精确类型搜索在后端类型族结果中最多扫描 501 条，`truncated=true` 表示结果可能不完整，可缩小搜索条件。包列表排除没有 `OBJECT_URI` 的分类节点，先过滤再限量；返回后端节点字段，不提供分页游标。类的独立 Include 使用主源码返回的 `class_includes` 列表选择。
 
 1. 调用 `list_connections` 获取稳定 `connection_id`。
 2. 搜索对象，使用返回的相对 `object_uri` 读取 active 或 inactive 主源码。
@@ -197,6 +197,14 @@ SQL 必须以 SELECT 开始并包含 FROM。不接受注释、语句结束符（
 ```
 
 创建名称仅允许 Z/Y 开头的大写程序名，长度不超过 30。创建时指定目标包，不需要在连接配置中预先登记。连接不限定包；服务端通过 `write_enabled` 控制写操作，具体对象的访问和修改权限由 SAP 用户权限决定，SAP 要求记录变更时需提供传输任务。已有 inactive 草稿时，不能从 active revision 直接覆盖，应先读取 inactive。源码版本使用连接、URI、版本与内容哈希生成，并在 SAP 对象锁内重新核对。
+
+已有全局类（`CLAS/OC`）和接口（`INTF/OI`）可通过 `update_source` 保存主源码。先用 `read_source` 取得版本和主源码地址，再提交片段或全文。类定义、方法实现和接口声明都在主源码中修改。新建时先调用 `create_oo_object`，传入 `oo_kind`（`class` 或 `interface`）、Z/Y 开头的名称、描述、开发包和所需传输任务。按返回的 `next_action` 读取初始源码，保存与激活分开执行。
+
+读取类主源码时，`class_includes` 列出 SAP 已提供的独立源码。使用其中的 `object_uri` 单独读取、保存和检查本地类定义（definitions）、实现（implementations）、宏（macros）或测试类（testclasses）。这些源码各有自己的 revision，锁和传输检查使用所属类。空 Include 用 `source` 提交全文。未列出的 Include 不会自动创建。
+
+需要新增测试类 Include 时，先读取所属全局类的主源码，优先读取非活动版本。确认 `class_includes` 中没有 `testclasses` 后，调用 `create_test_include`，传入类的 `object_uri`、`version`、`expected_revision`、独立的 `request_id` 和 SAP 要求的传输任务。工具在类锁内再次检查，创建后读回非活动 Include，返回其地址和版本。已有目标返回 `OBJECT_EXISTS`，不会覆盖。按 `next_action` 读取 SAP 生成的内容后再写入测试代码。创建不会激活类或执行测试。
+
+SAP 按整个类激活。将所有改动的主源码和 Include 的对象地址与各自的非活动 revision 一次交给 `activate_objects`。若有未选中的改动，先核对 `ACTIVATION_SCOPE_INVALID` 返回的 `unapproved_objects`。激活后逐项读回活动源码验证。
 
 修改支持 `/sap/bc/adt/programs/programs/<名称>/source/main` 与 `/sap/bc/adt/programs/includes/<名称>/source/main`，包括已有模块池等非 REPORT Program。服务检查对象元数据类型与路径一致，并遵循 SAP 权限、锁和传输任务要求。Include 语法或激活依赖主程序上下文时，以 SAP 后端诊断为准；服务不自动激活未指定的父程序。
 
@@ -265,7 +273,7 @@ SQL 必须以 SELECT 开始并包含 FROM。不接受注释、语句结束符（
 
 是否需要 `transport_task` 由 SAP 的变更记录要求决定，不能仅看包名。`$TMP` 可省略；其他包在省略任务时，会先调用只读 ADT CTS 检查：成功且明确无需记录变更时允许继续，明确需要时返回 `TRANSPORT_REQUIRED`，失败、字段缺失或结果不明确时返回 `TRANSPORT_CHECK_UNAVAILABLE`，均不会试写。已显式提供任务时直接交由 SAP 校验。服务不自动选择、记忆或继承任务；需要记录时每次创建和 `update_source` 都应显式提交。先用 `list_transport_requests` 查询任务，有歧义时询问用户，不把父请求号直接当成任务号。
 
-创建程序或函数模块后，按返回的 `data.next_action.tool` 和 `data.next_action.arguments` 调用 `read_source`，获取 SAP 元数据中发现的真实 `source_uri` 和 revision，不要自行拼接源码路径。初始读取请求为 inactive；如果该版本不存在，应明确读取 active，不假定两个版本相同。函数组容器没有主源码，创建后指引调用 `get_function_group` 获取组快照。
+创建程序、全局类、接口或函数模块后，按返回的 `data.next_action.tool` 和 `data.next_action.arguments` 调用 `read_source`，获取 SAP 元数据中发现的真实 `source_uri` 和 revision，不要自行拼接源码路径。初始读取请求为 inactive；如果该版本不存在，应明确读取 active，不假定两个版本相同。函数组容器没有主源码，创建后指引调用 `get_function_group` 获取组快照。
 
 `update_source` 接受 `object_uri` 或已有的 `source_uri`，至少提供一个；同时提供时必须指向同一对象和后端发现的主源码。只提供 `object_uri` 时，服务在锁内读取元数据并确定源码地址。两种入口都必须提供先前 `read_source` 返回的 `expected_revision`，不会跳过草稿保护。
 

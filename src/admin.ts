@@ -1,11 +1,12 @@
 import express from 'express';
+import { networkInterfaces } from 'node:os';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { connectionSchema, connectionBaseUrl, connectionFieldHints, connectionIdentityChanged, connectionTargetChanged, type ConfigStore, type Credentials } from './config.js';
+import { connectionSchema, connectionBaseUrl, connectionFieldHints, connectionIdentityChanged, connectionTargetChanged, mcpNetworkSchema, type ConfigStore, type Credentials } from './config.js';
 import { AdtBackend } from './adt.js';
 import { Operations } from './operations.js';
-import { startHttp } from './server.js';
+import { mcpNetworkSettings, startHttp, validateMcpNetwork } from './server.js';
 import { acquireLease } from './lease.js';
 import { safeError, AppError } from './errors.js';
 import type { BackendFactory } from './operations.js';
@@ -146,6 +147,12 @@ export async function startAdmin(store: ConfigStore, credentials: Credentials, p
   };
   app.get('/api/state', async (_req, res) => {
     const config = await store.load();
+    const network = state.current?.settings ?? mcpNetworkSettings(config);
+    const blocked = new Set(network.blocked_hosts.split(',').map(host => host.trim()));
+    const addresses = network.bind_address === '0.0.0.0'
+      ? ['127.0.0.1', ...Object.values(networkInterfaces()).flatMap(entries =>
+          (entries ?? []).filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => entry.address))]
+      : [network.bind_address];
     res.json({
       version: appVersion,
       connections: config.connections,
@@ -158,6 +165,9 @@ export async function startAdmin(store: ConfigStore, credentials: Credentials, p
       update: latestUpdate(),
       update_install: await updater.status(),
       mcp_port: state.port,
+      mcp_bind_address: network.bind_address,
+      mcp_blocked_hosts: network.blocked_hosts,
+      mcp_addresses: [...new Set(addresses)].filter(address => !blocked.has(address)),
       busy
     });
   });
@@ -335,6 +345,10 @@ export async function startAdmin(store: ConfigStore, credentials: Credentials, p
     if (expected && (current.running!==expected.running || current.port!==expected.port))
       throw new AppError('AGENT_MCP_CHANGED','服务状态已变化，请重新提交。');
   };
+  const listenMcp = async (port: number) => {
+    state.current = await startHttp(store, new Operations(store, credentials, undefined, factory), port);
+    state.port = port;
+  };
   const startMcp = (port: number,expected?:ReturnType<typeof localMcpStatus>) => exclusive(async () => {
     if (closing || updater.busy) throw new AppError('BUSY', '应用正在退出或更新，请稍后重试');
     checkMcpStatus(expected);
@@ -342,9 +356,48 @@ export async function startAdmin(store: ConfigStore, credentials: Credentials, p
       throw new AppError('MCP_RUNNING', 'MCP 服务已启动');
     if (!(await store.load()).tokens.length)
       throw new AppError('TOKEN_REQUIRED', '请先创建访问令牌');
-    state.current = await startHttp(store, new Operations(store, credentials, undefined, factory), port);
-    state.port = port;
+    await listenMcp(port);
     await options.runtimeChanged?.();
+  });
+  app.get('/api/settings/mcp-network', async (_req, res) => {
+    res.json({ settings: mcpNetworkSettings(await store.load()) });
+  });
+  app.put('/api/settings/mcp-network', async (req, res) => {
+    const input = z.union([z.object({ remote_access: z.boolean() }).strict(),
+      mcpNetworkSchema.pick({ blocked_hosts: true }), mcpNetworkSchema]).parse(req.body);
+    const result = await exclusive(() => changeConfig(async () => {
+      if (closing || updater.busy) throw new AppError('BUSY', '应用正在退出或更新，请稍后重试');
+      const config = await store.load();
+      const previous = mcpNetworkSettings(config);
+      const settings = validateMcpNetwork('remote_access' in input
+        ? { ...previous, bind_address: input.remote_access ? '0.0.0.0' : '127.0.0.1' }
+        : { ...previous, ...input });
+      const current = state.current;
+      const restart = current && (current.settings.bind_address !== settings.bind_address ||
+        current.settings.blocked_hosts !== settings.blocked_hosts);
+      if (restart && !config.tokens.length && settings.bind_address !== '127.0.0.1')
+        throw new AppError('TOKEN_REQUIRED', '请先创建访问令牌');
+      await store.save({ ...config, mcp_network: settings });
+      if (!restart) return { settings, restarted: false };
+      state.current = undefined;
+      try {
+        await current.close();
+        if (config.tokens.length) await listenMcp(state.port);
+      } catch {
+        // Never reopen a remote listener after the user has switched it off.
+        if (settings.bind_address !== '127.0.0.1') {
+          await store.save(config);
+          await listenMcp(state.port).catch(() => {});
+          throw new AppError('MCP_RESTART_FAILED', state.current
+            ? '切换失败，已恢复原网络设置。' : '切换失败，MCP 已停止，请检查端口。');
+        }
+        throw new AppError('MCP_RESTART_FAILED', '已关闭远程访问，MCP 启动失败，请检查端口。');
+      } finally {
+        await options.runtimeChanged?.();
+      }
+      return { settings, restarted: Boolean(state.current) };
+    }));
+    res.json({ ...result, restart_required: false });
   });
   app.post('/api/service/start', async (req, res) => {
     const p = z.object({ port: z.number().int().min(1).max(65535) }).strict().parse(req.body);

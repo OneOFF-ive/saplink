@@ -1599,8 +1599,8 @@ export class AgentRuntime {
           const content = tool.name !== 'read_task_artifact' && Buffer.byteLength(original) > 48 * 1024
             ? JSON.stringify({ status: parsed?.status ?? 'success', preview: true, complete: false, _task_artifact: reference,
               message: '完整结果已归档。以下仅为前部片段，需要时使用 read_task_artifact 读取全文或后续部分，不得将片段视为完整结果。',
-              ...(source ? { data: Object.fromEntries(['object_uri', 'source_uri', 'version', 'revision', 'hash']
-                .filter(key => typeof parsed.data[key] === 'string').map(key => [key, parsed.data[key]])),
+              ...(source ? { data: { class_includes: parsed.data.class_includes, ...Object.fromEntries(['object_uri', 'source_uri', 'version', 'revision', 'hash']
+                .filter(key => typeof parsed.data[key] === 'string').map(key => [key, parsed.data[key]])) },
                 format: 'source', total_characters: source.length, next_offset: Math.min(12000, source.length) } : { format: 'json' }),
               text: (source ?? original).slice(0, 12000) })
             : JSON.stringify({ ...(result !== null && typeof result === 'object' ? JSON.parse(original) : { value: JSON.parse(original) }),

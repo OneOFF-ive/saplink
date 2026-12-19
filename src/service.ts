@@ -15,6 +15,7 @@ import { cliFailure } from './cli-output.js';
 import { localPortInUse } from './local-port.js';
 import { startAdmin } from './admin.js';
 import { defaultMcpPort, defaultUiPort } from './paths.js';
+import { localPermissionError } from './local-errors.js';
 
 const recordName = 'managed-service.json';
 const recordSchema = z.object({
@@ -125,13 +126,18 @@ async function start(directory: string, port: number, options: { mcp?: boolean; 
     env: { ...process.env, SAPLINK_CONFIG_DIR: directory, SAPLINK_STARTUP_ID: instanceId,
       SAPLINK_HOST_MODE: mcp ? 'mcp' : 'app', SAPLINK_HOST_UI_PORT: options.uiPort ? String(options.uiPort) : '' }
   });
-  let spawnFailed = false;
-  child.once('error', () => { spawnFailed = true; });
+  let spawnFailure: unknown;
+  child.once('error', error => {
+    spawnFailure = localPermissionError(error, 'background_process_spawn', launcher ? 'saplink.exe' : 'node.exe');
+  });
   child.unref();
   try {
     const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
-      if (spawnFailed) throw new AppError('SERVICE_SPAWN_FAILED', 'Could not launch the background process. Run doctor.');
+      if (spawnFailure) {
+        if (spawnFailure instanceof AppError) throw spawnFailure;
+        throw new AppError('SERVICE_SPAWN_FAILED', 'Could not launch the background process. Run doctor.');
+      }
       const record = await readRecord(directory);
       if (record?.instance_id === instanceId) {
         const result = await serviceStatus(directory);
@@ -139,7 +145,7 @@ async function start(directory: string, port: number, options: { mcp?: boolean; 
       }
       try {
         const failure = JSON.parse(await readFile(startupFile, 'utf8'));
-        throw new AppError(failure.code, failure.message);
+        throw new AppError(failure.code, failure.message, failure.details);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }

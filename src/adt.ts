@@ -1,4 +1,6 @@
 import { ADTClient, session_types, type HttpClient } from 'abap-adt-api';
+import { followUrl, fullParse, xmlArray, xmlNodeAttr, xmlRoot } from 'abap-adt-api/build/utilities.js';
+import type { AbapObjectStructure } from 'abap-adt-api/build/api/objectstructure.js';
 import { RepositoryQueries, repositorySchemas, type RepositoryTool, type RepositoryInput } from './repository-query.js';
 import { AdtHTTP, HttpClientException, type HttpClientOptions } from 'abap-adt-api/build/AdtHTTP.js';
 import axios from 'axios';
@@ -16,7 +18,7 @@ import { tableQuery, loadQueryCursorKey, pagedTableQuery, pagedTableResult, page
   readOnlySql, queryResult, queryCapabilities, type TableQuery, type SqlQuery } from './data-query.js';
 import { RfcTransport, type AdtTransport, type RfcRuntime, type RfcRole } from './rfc.js';
 import { validateRequestTimeout } from './request-timeout.js';
-import { adtUri, programUri, functionGroupUri, ddicUriName, sourceObjectUri } from './adt-uri.js';
+import { adtUri, classInclude, ooCreationUri, ooTarget, transportObjectUri, functionGroupUri, ddicUriName, sourceObjectUri, type OoKind } from './adt-uri.js';
 import { ddicCreationUri, ddicTypes, ddlTokens, sameDdicDefinition, type DdicKind } from './ddic-definition.js';
 import { targetFingerprint } from './connection-identity.js';
 import { defaultConfigDirectory } from './paths.js';
@@ -29,7 +31,55 @@ export const isFunctionGroup = (uri: string) => /^\/sap\/bc\/adt\/functions\/gro
 export type GroupSnapshot = { object_uri: string; revision: string; name: string; members: { object_uri: string; version: Version; revision: string; hash: string; definition_comments_hash?: string }[] };
 export type ActivationTarget = { object_uri: string; snapshot?: GroupSnapshot };
 export type BatchActivationResult = { success: boolean; messages: unknown[]; inactive?: unknown[] };
-export type Source = { object_uri: string; source_uri: string; source: string; version: Version; revision: string; hash: string };
+
+async function sourceStructure(client: ADTClient, uri: string, version?: Version): Promise<AbapObjectStructure> {
+  if (ooTarget(uri)?.type !== 'CLAS/OC') return client.objectStructure(uri, version);
+
+  // abap-adt-api 8.5 assumes every class include has multiple atom:link nodes.
+  // Normalize both single and repeated links before resolving the main include.
+  const response = await client.httpClient.request(uri, { qs: version ? { version } : {} });
+  const root = xmlRoot(fullParse(response.body));
+  return {
+    objectUrl: uri,
+    metaData: xmlNodeAttr(root),
+    links: xmlArray(root, 'atom:link').map(xmlNodeAttr),
+    includes: xmlArray(root, 'class:include').map(node => ({
+      ...xmlNodeAttr(node),
+      links: xmlArray(node, 'atom:link').map(xmlNodeAttr)
+    }))
+  };
+}
+
+function verifyOoMetadata(uri: string, type: string, name: string, source?: string) {
+  const target = ooTarget(uri);
+  if (!target) return;
+  if (type !== target.type || name?.toUpperCase() !== target.name ||
+      (source !== undefined && source !== target.object + '/source/main')) {
+    throw new AppError('CAPABILITY_UNSUPPORTED', 'SAP returned inconsistent class or interface metadata');
+  }
+}
+
+type ClassInclude = { kind: string; object_uri: string };
+
+function classSources(metadata: AbapObjectStructure): ClassInclude[] {
+  if (!('includes' in metadata)) return [];
+  const result: ClassInclude[] = [];
+  for (const part of metadata.includes) {
+    const kind = part['class:includeType'];
+    if (kind === 'main') continue;
+    const link = part.links.find(item => item.type === 'text/plain');
+    const href = link?.href ?? part['abapsource:sourceUri'];
+    const uri = href && adtUri(href.startsWith('/sap/bc/adt/') ? href : followUrl(metadata.objectUrl, href));
+    const target = uri ? classInclude(uri) : undefined;
+    if (!uri || !target || target.owner !== metadata.objectUrl || target.kind !== kind ||
+        result.some(item => item.kind === kind))
+      throw new AppError('CAPABILITY_UNSUPPORTED', 'Unrecognized or inconsistent class Include metadata');
+    result.push({ kind, object_uri: uri });
+  }
+  return result;
+}
+
+export type Source = { object_uri: string; source_uri: string; source: string; version: Version; revision: string; hash: string; class_includes?: ClassInclude[] };
 export type CreatedTransport = { request_number: string; owner: string; status: string; tasks: { task_number: string; owner: string; status: string }[]; tasks_truncated: boolean };
 function verificationSource(source: string): string {
   const lines: string[] = [];
@@ -104,6 +154,8 @@ export interface Backend {
   search(query: string, type: string | undefined, limit: number): Promise<unknown>;
   listPackage(name: string, limit: number): Promise<unknown>;
   read(object: string, version: Version, source?: string): Promise<Source>;
+  createOo?(kind: OoKind, name: string, description: string, pkg: string, transport: string | undefined, onDispatch: () => void): Promise<string>;
+  createTestInclude?(object: string, handle: string, transport: string | undefined, onDispatch: () => void): Promise<void>;
   packageOf(object: string): Promise<string>;
   transportRequirement?(object: string, pkg: string, operation: 'I' | 'U'): Promise<'required' | 'not_required'>;
   lock(object: string): Promise<string>;
@@ -414,32 +466,41 @@ export class AdtBackend implements Backend {
   }
   async read(object: string, version: Version, requestedSource?: string) {
     adtUri(object);
-    const metadata = await this.reader.objectStructure(object, version);
+    const include = classInclude(object);
+    const owner = include?.owner ?? object;
+    const metadata = await sourceStructure(this.reader, owner, version);
     const ddicName = ddicUriName(object);
     const backendVersion = metadata.metaData['adtcore:version'];
-    if (backendVersion !== version && !(ddicName && version === 'inactive' && backendVersion === 'new'))
+    if (backendVersion !== version && !((ddicName || ooTarget(owner)) && version === 'inactive' && backendVersion === 'new'))
       throw new AppError('VERSION_UNAVAILABLE', 'Backend did not return the requested version');
-    const sourceUri = adtUri(ADTClient.mainInclude(metadata, Boolean(ddicName)));
+    const main = adtUri(ADTClient.mainInclude(metadata, Boolean(ddicName)));
+    verifyOoMetadata(owner, metadata.metaData['adtcore:type'], metadata.metaData['adtcore:name'], main);
+    const parts = ooTarget(owner)?.type === 'CLAS/OC' ? classSources(metadata) : undefined;
+    if (include && !parts?.some(part => part.object_uri === object))
+      throw new AppError('VERSION_UNAVAILABLE', 'The requested class Include is absent in this version');
+    const sourceUri = include ? object : main;
     if (ddicName && (!['TABL/DS','TABL/DT'].includes(metadata.metaData['adtcore:type']) ||
         metadata.metaData['adtcore:name']?.toUpperCase() !== ddicName || ddicUriName(sourceUri) !== ddicName ||
         !sourceUri.endsWith('/source/main')))
       throw new AppError('CAPABILITY_UNSUPPORTED','SAP returned inconsistent Dictionary source metadata');
-    if (sourceUri === object) throw new AppError('CAPABILITY_UNSUPPORTED', 'Object does not expose a main source');
-    if (requestedSource && adtUri(requestedSource) !== sourceUri) throw new AppError('INVALID_URI', 'Only the discovered main source is supported');
-    return sourceResult(this.connection.connection_id, object, sourceUri, await this.reader.getObjectSource(sourceUri, { version }), version);
+    if (!include && sourceUri === object) throw new AppError('CAPABILITY_UNSUPPORTED', 'Object does not expose a main source');
+    if (requestedSource && adtUri(requestedSource) !== sourceUri) throw new AppError('INVALID_URI', 'Use the discovered source URI');
+    const result = sourceResult(this.connection.connection_id, object, sourceUri, await this.reader.getObjectSource(sourceUri, { version }), version);
+    return parts && !include ? { ...result, class_includes: parts } : result;
   }
   async packageOf(object: string) {
-    const objectUri = sourceObjectUri(object);
-    const metadata = await this.client.objectStructure(objectUri);
+    const objectUri = classInclude(object)?.owner ?? sourceObjectUri(object);
+    const metadata = await sourceStructure(this.client, objectUri);
     const ddicName = ddicUriName(objectUri);
-    const expectedType = objectUri.startsWith('/sap/bc/adt/programs/includes/') ? 'PROG/I'
+    verifyOoMetadata(objectUri, metadata.metaData['adtcore:type'], metadata.metaData['adtcore:name']);
+    const expectedType = ooTarget(objectUri)?.type ?? (objectUri.startsWith('/sap/bc/adt/programs/includes/') ? 'PROG/I'
       : objectUri.startsWith('/sap/bc/adt/programs/programs/') ? 'PROG/P'
-      : objectUri.includes('/fmodules/') ? 'FUGR/FF' : objectUri.includes('/includes/') ? 'FUGR/I' : 'FUGR/F';
+      : objectUri.includes('/fmodules/') ? 'FUGR/FF' : objectUri.includes('/includes/') ? 'FUGR/I' : 'FUGR/F');
     if (ddicName ? !['TABL/DS','TABL/DT'].includes(metadata.metaData['adtcore:type']) ||
         metadata.metaData['adtcore:name']?.toUpperCase() !== ddicName : metadata.metaData['adtcore:type'] !== expectedType) {
       throw new AppError('CAPABILITY_UNSUPPORTED', 'Object metadata does not match its URI');
     }
-    const path = await this.client.findObjectPath(adtUri(object));
+    const path = await this.client.findObjectPath(objectUri);
     const pkg = [...path].reverse().find(p => p['adtcore:type'] === 'DEVC/K');
     if (!pkg) throw new AppError('PACKAGE_UNKNOWN', 'Cannot verify the owning package');
     return pkg['adtcore:name'];
@@ -447,11 +508,11 @@ export class AdtBackend implements Backend {
   private lockUri(object: string) {
     // A source PUT requires that resource's own handle, including FUGR/I Includes.
     // The group handle is only used when explicitly locking the group container.
-    return sourceObjectUri(object);
+    return classInclude(object)?.owner ?? sourceObjectUri(object);
   }
   async transportRequirement(object: string, pkg: string, _operation: 'I' | 'U') {
     // CTS operation I inserts an object into change recording, for both create and edit.
-    const info = await this.reader.transportInfo(sourceObjectUri(object), pkg, 'I');
+    const info = await this.reader.transportInfo(classInclude(object)?.owner ?? sourceObjectUri(object), pkg, 'I');
     if (info.RESULT === 'S' && info.RECORDING === 'X') return 'required' as const;
     if (info.RESULT === 'S' && info.RECORDING === '' && info.KORRFLAG === '') return 'not_required' as const;
     throw new AppError('TRANSPORT_CHECK_UNAVAILABLE', 'SAP returned an ambiguous transport requirement; provide an explicit task or verify CTS settings.');
@@ -523,6 +584,36 @@ export class AdtBackend implements Backend {
         (!('program:programType' in metadata.metaData) || metadata.metaData['program:programType'] !== programTypes[kind]))) {
       throw new AppError('VERIFY_FAILED', 'Created object does not match the requested type', { object_uri: uri, program_kind: kind });
     }
+    return uri;
+  }
+  async createTestInclude(object: string, handle: string, transport: string | undefined, onDispatch: () => void) {
+    const owner = ooTarget(object);
+    if (owner?.type !== 'CLAS/OC' || owner.object !== object)
+      throw new AppError('INVALID_URI', 'Specify the parent class itself');
+    const correction = await this.correctionRequest(transport);
+    onDispatch();
+    await this.client.createTestInclude(owner.name.toLowerCase(), handle, correction);
+  }
+  async createOo(kind: OoKind, name: string, description: string, pkg: string, transport: string | undefined, onDispatch: () => void) {
+    const uri = ooCreationUri(kind, name);
+    const objtype = kind === 'class' ? 'CLAS/OC' : 'INTF/OI';
+    const validation = await this.client.validateNewObject({ objtype, objname: name, description, packagename: pkg });
+    if (!validation.success) throw new AppError('CREATE_VALIDATION_FAILED', 'SAP rejected object creation', validation);
+    const correction = await this.correctionRequest(transport);
+    onDispatch();
+    await this.client.createObject({ objtype, name, description, parentName: pkg, parentPath: '',
+      language: this.connection.language, transport: correction });
+    const metadata = await sourceStructure(this.client, uri, 'inactive').catch(error => {
+      // DEV can reject the first GET on the creation session after accepting the POST.
+      // Recheck the same inactive object once on the independent reader. Never replay creation.
+      const details = safeError(error).details as { http_status?: number; sap_error_type?: string } | undefined;
+      if (kind !== 'class' || details?.http_status !== 400 || details.sap_error_type !== 'ExceptionResourceWrongData')
+        throw error;
+      return sourceStructure(this.reader, uri, 'inactive');
+    });
+    verifyOoMetadata(uri, metadata.metaData['adtcore:type'], metadata.metaData['adtcore:name']);
+    if (!['inactive', 'new'].includes(metadata.metaData['adtcore:version']))
+      throw new AppError('VERIFY_FAILED', 'Could not verify the newly created inactive object', { object_uri: uri });
     return uri;
   }
   async createFunctionGroup(name: string, description: string, pkg: string, transport?: string) {
@@ -644,6 +735,29 @@ export class AdtBackend implements Backend {
   async activate(object: string, snapshot?: GroupSnapshot) {
     return this.activateBatch([{ object_uri: object, snapshot }]);
   }
+  // SAP activates the whole class. A revision for one Include does not authorize
+  // activating a different draft in the same class.
+  private async checkClassScope(owner: string, selected: Set<string>) {
+    const draft = await this.read(owner, 'inactive');
+    const active = await this.read(owner, 'active').catch(error => {
+      if (selected.has(owner) && ['OBJECT_NOT_FOUND', 'VERSION_UNAVAILABLE'].includes(safeError(error).code))
+        return undefined;
+      throw error;
+    });
+    const unapproved: string[] = [];
+    if (!selected.has(owner) && draft.hash !== active?.hash) unapproved.push(owner);
+    const before = new Set(active?.class_includes?.map(part => part.object_uri));
+    const after = new Set(draft.class_includes?.map(part => part.object_uri));
+    for (const uri of new Set([...before, ...after])) {
+      if (selected.has(uri)) continue;
+      const original = before.has(uri) ? await this.reader.getObjectSource(uri, { version: 'active' }) : '';
+      const pending = after.has(uri) ? await this.reader.getObjectSource(uri, { version: 'inactive' }) : '';
+      if (original !== pending) unapproved.push(uri);
+    }
+    if (unapproved.length)
+      throw new AppError('ACTIVATION_SCOPE_INVALID', 'Review and select all changed class sources before activation',
+        { unapproved_objects: unapproved });
+  }
   async activateBatch(objects: ActivationTarget[], onDispatch?: () => void | Promise<void>): Promise<BatchActivationResult> {
     if (!objects.length || objects.length > 20) throw new AppError('INVALID_INPUT', 'Activate between 1 and 20 selected objects');
     const selected = new Set<string>();
@@ -669,13 +783,15 @@ export class AdtBackend implements Backend {
     const targets = new Map<string, ActivationReference>();
     const approved = new Map<string, ActivationReference>();
     for (const target of objects) {
-      const uri = sourceObjectUri(target.object_uri);
+      const uri = classInclude(target.object_uri)?.owner ?? sourceObjectUri(target.object_uri);
+      if (targets.has(uri)) continue;
       const entries = target.snapshot ? [...target.snapshot.members.map(member => ({ uri: member.object_uri, activate: member.version === 'inactive' })), { uri, activate: true }]
         : [{ uri, activate: true }];
       for (const entry of entries) {
-        const metadata = await this.reader.objectStructure(entry.uri);
+        const metadata = await sourceStructure(this.reader, entry.uri);
         const name = metadata.metaData['adtcore:name'], type = metadata.metaData['adtcore:type'];
         if (!name || !type) throw new AppError('ACTIVATION_SCOPE_INVALID', 'Activation metadata has no name or type');
+        verifyOoMetadata(entry.uri, type, name);
         const ddicName = ddicUriName(entry.uri);
         if (ddicName && (ddicName !== name.toUpperCase() || !['TABL/DS','TABL/DT'].includes(type)))
           throw new AppError('ACTIVATION_SCOPE_INVALID','Dictionary activation metadata does not match the selected object');
@@ -687,6 +803,9 @@ export class AdtBackend implements Backend {
       }
     }
     const request = async (body: string, preauditRequested: boolean) => {
+      for (const uri of targets.keys()) {
+        if (ooTarget(uri)?.type === 'CLAS/OC') await this.checkClassScope(uri, selected);
+      }
       await onDispatch?.();
       const response = await this.client.httpClient.request('/sap/bc/adt/activation', {
         method: 'POST', qs: { method: 'activate', preauditRequested },
@@ -761,7 +880,7 @@ export class AdtBackend implements Backend {
     }
   }
   async createTransportRequest(object: string, pkg: string, description: string) {
-    const number = (await this.client.createTransport(programUri(object), description, pkg)).trim();
+    const number = (await this.client.createTransport(transportObjectUri(object), description, pkg)).trim();
     if (!/^[A-Z0-9]{3}K[0-9]{6}$/.test(number)) {
       throw new AppError('TRANSPORT_RESPONSE_INVALID', 'SAP may have created a request but returned no valid transport number. Query existing requests before any retry.');
     }

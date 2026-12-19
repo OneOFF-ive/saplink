@@ -6,7 +6,7 @@ import { digest } from './config.js';
 import { AppError } from './errors.js';
 import { toolSchemas } from './tool-definitions.js';
 import type { Result } from './operations.js';
-import { adtUri, ddicUriName, functionGroupUri, programUri, sourceObjectUri } from './adt-uri.js';
+import { ooCreationUri, classInclude, adtUri, ddicUriName, functionGroupUri, programUri, transportObjectUri, sourceObjectUri } from './adt-uri.js';
 import { ddicCreationUri, verifyDdicDefinition } from './ddic-definition.js';
 import { qualityObject } from './quality-tools.js';
 
@@ -20,7 +20,7 @@ const approvalSchema = z.object({
   intent_hash: hash,
   artifact_id: hash,
   object_hash: hash,
-  operation: z.enum(['create_program', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests']).optional(),
+  operation: z.enum(['create_program', 'create_oo_object', 'create_test_include', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests']).optional(),
   object_hashes: z.array(hash).min(1).max(40).optional(),
   created_at: z.iso.datetime(),
   expires_at: z.iso.datetime()
@@ -38,13 +38,13 @@ const resultSchema = z.object({
 
 export type SourceWriteIntent = z.input<typeof toolSchemas.update_source>;
 export type WriteApproval = z.infer<typeof approvalSchema>;
-export type ControlledOperation = 'create_program' | 'create_ddic_object' | 'create_function_group' | 'create_function_module' |
+export type ControlledOperation = 'create_program' | 'create_oo_object' | 'create_test_include' | 'create_ddic_object' | 'create_function_group' | 'create_function_module' |
   'create_transport_request' | 'activate_objects' | 'run_atc' | 'run_unit_tests';
 export type ControlledOperationIntent = {
   [K in ControlledOperation]: { tool: K; input: z.input<(typeof toolSchemas)[K]> }
 }[ControlledOperation];
 export function isControlledOperation(tool: string): tool is ControlledOperation {
-  return ['create_program', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests'].includes(tool);
+  return ['create_program', 'create_oo_object', 'create_test_include', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests'].includes(tool);
 }
 export function parseControlledOperation(tool: ControlledOperation, input: unknown): ControlledOperationIntent {
   const parsed = toolSchemas[tool].safeParse(input);
@@ -88,6 +88,8 @@ function objectHashes(uri: string) {
   const normalized = decoded.startsWith('/sap/bc/adt/programs/') || decoded.startsWith('/sap/bc/adt/functions/groups/')
     ? programUri(decoded) : decoded;
   const objects = [normalized];
+  const include = classInclude(uri);
+  if (include) objects.push(decodeURIComponent(include.owner).toLowerCase());
   if (normalized.startsWith('/sap/bc/adt/functions/groups/'))
     objects.push(functionGroupUri(normalized));
   return [...new Set(objects.map(object => digest(object)))];
@@ -100,6 +102,14 @@ function operationIntent(raw: ControlledOperationIntent) {
   const { timeout_ms: _timeout, approval_id: _approval, ...intent } = input;
   let uris: string[];
   switch (raw.tool) {
+    case 'create_test_include':
+      uris = [toolSchemas.create_test_include.parse(input).object_uri + '/includes/testclasses'];
+      break;
+    case 'create_oo_object': {
+      const p = toolSchemas.create_oo_object.parse(input);
+      uris = [ooCreationUri(p.oo_kind, p.name)];
+      break;
+    }
     case 'create_program': {
       const p = toolSchemas.create_program.parse(input);
       uris = [`/sap/bc/adt/programs/${p.program_kind === 'include' ? 'includes' : 'programs'}/${encodeURIComponent(p.name.toLowerCase())}`];
@@ -124,7 +134,7 @@ function operationIntent(raw: ControlledOperationIntent) {
       break;
     }
     case 'create_transport_request':
-      uris = [programUri(toolSchemas.create_transport_request.parse(input).object_uri)];
+      uris = [transportObjectUri(toolSchemas.create_transport_request.parse(input).object_uri)];
       break;
     case 'activate_objects':
       uris = toolSchemas.activate_objects.parse(input).objects.map(object => sourceObjectUri(object.object_uri));

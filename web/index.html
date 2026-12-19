@@ -121,9 +121,11 @@
 
 <section id="service-view" class="view management-page" hidden>
   <div class="page-heading management-title"><span class="management-icon"><i data-lucide="server"></i></span><h1>MCP 服务</h1></div>
-  <section class="management-card mcp-connection-card" aria-label="本地 MCP 服务">
-    <div class="management-card-heading"><div class="card-identity"><span class="card-icon"><i data-lucide="radio"></i></span><div><h2>本地服务</h2><span class="card-caption">Streamable HTTP</span></div></div><div class="service-controls"><span id="service-status" class="badge neutral">已停止</span><div class="service-actions"><button id="start-service" class="primary"><i data-lucide="play"></i>启动服务</button><button id="stop-service" class="danger" hidden><i data-lucide="square"></i>停止服务</button></div></div></div>
-    <dl class="service-details"><div><dt>监听地址</dt><dd><code>127.0.0.1</code></dd></div><div><dt>端口</dt><dd><input id="port" type="number" min="1" max="65535" value="8765" aria-label="MCP 端口"></dd></div><div><dt>认证方式</dt><dd>Bearer Token</dd></div><div class="service-endpoint"><dt>连接地址</dt><dd><code id="mcp-url">http://127.0.0.1:8765/mcp</code><button id="copy-url" class="icon-button" title="复制 MCP URL" aria-label="复制 MCP URL"><i data-lucide="copy"></i></button></dd></div></dl>
+  <section class="management-card mcp-connection-card" aria-label="MCP 服务状态">
+    <div class="management-card-heading"><div class="card-identity"><span class="card-icon"><i data-lucide="radio"></i></span><div><h2 id="mcp-scope">仅本机访问</h2><span class="card-caption">Streamable HTTP</span></div></div><div class="service-controls"><span id="service-status" class="badge neutral">已停止</span><div class="service-actions"><button id="start-service" class="primary"><i data-lucide="play"></i>启动服务</button><button id="stop-service" class="danger" hidden><i data-lucide="square"></i>停止服务</button></div></div></div>
+    <dl class="service-details"><div><dt>监听地址</dt><dd><code id="mcp-bind-address">127.0.0.1</code></dd></div><div><dt>端口</dt><dd><input id="port" type="number" min="1" max="65535" value="8765" aria-label="MCP 端口"></dd></div><div><dt>认证方式</dt><dd>Bearer Token</dd></div><div class="service-endpoint"><dt>连接地址</dt><dd><select id="mcp-endpoints" hidden></select>
+      <button id="mcp-address-picker" type="button" class="address-picker" aria-controls="mcp-address-menu" aria-expanded="false" hidden><span></span><i data-lucide="chevron-down"></i></button>
+      <div id="mcp-address-menu" class="report-menu composer-menu" popover role="group" aria-label="选择 MCP 连接地址"></div><code id="mcp-url">http://127.0.0.1:8765/mcp</code><button id="copy-url" class="icon-button" title="复制 MCP URL" aria-label="复制 MCP URL"><i data-lucide="copy"></i></button></dd></div></dl>
   </section>
   <section id="tokens-view" class="management-card" aria-label="访问令牌">
     <div class="management-card-heading"><div class="card-identity"><span class="card-icon"><i data-lucide="key-round"></i></span><h2>访问令牌</h2></div><button id="create-token" type="button"><i data-lucide="plus"></i>创建令牌</button></div>
@@ -133,6 +135,26 @@
 </section>
 <section id="updates-view" class="view management-page" hidden aria-labelledby="update-heading">
   <div class="page-heading management-title"><span class="management-icon"><i data-lucide="settings"></i></span><h1 id="update-heading">系统设置</h1></div>
+  <section class="management-card network-card" aria-labelledby="mcp-network-heading">
+    <div class="management-card-heading">
+      <div class="card-identity">
+        <span class="card-icon"><i data-lucide="network"></i></span>
+        <div><h2 id="mcp-network-heading">允许远程访问 MCP</h2>
+          <span id="mcp-network-status" class="card-caption" role="status">默认仅限本机访问</span>
+        </div>
+      </div>
+      <button type="button" id="mcp-remote-access" role="switch" aria-checked="false" aria-labelledby="mcp-network-heading" aria-describedby="mcp-network-status" disabled></button>
+    </div>
+    <form id="mcp-host-form" hidden>
+      <label for="mcp-blocked-hosts">Host 黑名单 <span id="host-count">0</span></label>
+      <div class="host-editor">
+        <i data-lucide="shield-ban"></i>
+        <div id="host-tags"></div>
+        <input id="mcp-blocked-hosts" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="输入域名或 IP，回车添加" aria-describedby="mcp-host-hint">
+      </div>
+      <span id="mcp-host-hint" class="field-hint">回车添加，多个 Host 用逗号分隔。仅匹配请求的目标地址。</span>
+    </form>
+  </section>
   <section id="update-panel" class="management-card"><div class="update-heading management-card-heading"><div class="card-identity"><span class="card-icon"><i data-lucide="refresh-cw"></i></span><div><h2>软件更新</h2><p id="update-summary" class="muted" role="status">可手动检查新版本。</p></div></div><div class="update-buttons"><button id="check-updates"><i data-lucide="refresh-cw"></i>检查版本更新</button><button id="install-update" class="primary" hidden><i data-lucide="download"></i>立即自动更新</button></div></div><progress id="update-progress" max="100" hidden aria-label="安装包下载进度"></progress><p id="update-notice" class="muted" hidden></p><section id="release-details" hidden aria-label="本次更新内容"><h3 id="release-title"></h3><pre id="release-notes"></pre></section><p id="update-help" class="muted" hidden></p></section>
   <div class="maintenance-grid">
     <section class="management-card maintenance-card"><div class="card-identity"><span class="card-icon"><i data-lucide="cpu"></i></span><h2>RFC 运行环境</h2></div><p class="muted">Java、SAP JCo 与原生库</p><div class="maintenance-actions"><button id="open-rfc-environment-service" type="button"><i data-lucide="scan-line"></i>检查运行环境</button></div></section>
@@ -288,7 +310,14 @@
     <button type="button" data-section="mcp" aria-pressed="false" aria-controls="agent-mcp-panel">MCP</button>
   </div>
   <form id="agent-model-form">
-    <label><span>API Key <span id="agent-key-indicator" class="badge success" hidden>已保存</span></span><input id="agent-api-key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="输入你的 DeepSeek API Key"></label>
+    <label for="agent-api-key">API Key <span id="agent-key-indicator" class="badge success" hidden>已保存</span></label>
+    <div class="agent-key-field">
+      <input id="agent-api-key" type="password" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="输入你的 DeepSeek API Key">
+      <button id="agent-key-help" class="icon-button" type="button" title="帮助" aria-label="API Key 帮助" aria-expanded="false" aria-controls="agent-api-key-hint"><i data-lucide="circle-help"></i></button>
+    </div>
+    <p id="agent-api-key-hint" class="agent-model-help" hidden>
+      登录 <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">DeepSeek 开放平台</a>创建 API Key，也可在平台查看实际 Token 用量和费用。
+    </p>
     <p id="agent-model-error" class="inline-error" role="alert"></p>
     <div class="dialog-actions"><button id="agent-model-save" class="primary" type="submit">保存设置</button></div>
   </form>

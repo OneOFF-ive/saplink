@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { AppError } from './errors.js';
+import { localPermissionError } from './local-errors.js';
 
 const execute = promisify(execFile);
 async function guarded<T>(path: string, action: () => Promise<T>): Promise<T> {
@@ -29,6 +30,7 @@ export type LeaseStatus = {
   guard_present: boolean;
   pid?: number;
   nonce?: string;
+  diagnostic?: { code: string; message: string; details?: unknown };
 };
 
 // Read-only inspection: diagnostics must never reclaim locks or orphan guards.
@@ -46,7 +48,13 @@ export async function inspectLease(directory: string, filename = 'runtime.lock',
     return { state: sameProcess ? 'running' : 'stale', guard_present: guardPresent, pid,
       ...(typeof record !== 'number' && record.nonce ? { nonce: record.nonce } : {}) };
   } catch (error) {
-    return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unknown', guard_present: guardPresent };
+    const permission = localPermissionError(error, 'lease_inspection');
+    const failure = permission instanceof AppError ? permission : new AppError('LEASE_INSPECTION_FAILED',
+      'Runtime ownership could not be inspected in this execution environment.',
+      { stage: 'lease_inspection', guidance: 'Compare service status in Windows PowerShell under the same account and configuration directory.' });
+    return { state: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unknown', guard_present: guardPresent,
+      ...((error as NodeJS.ErrnoException).code !== 'ENOENT'
+        ? { diagnostic: { code: failure.code, message: failure.message, details: failure.details } } : {}) };
   }
 }
 
@@ -55,16 +63,21 @@ async function inspectOwner(pid: number): Promise<LeaseOwner | null> {
     try { process.kill(pid, 0); return { started_at: 'unknown', command_line: 'unknown' }; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return null; throw error; }
   }
-  const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  let stdout: string;
+  try {
+    ({ stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     `$ErrorActionPreference='Stop'; $p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if($p){ @{started_at=$p.CreationDate.ToUniversalTime().ToString('o'); command_line=$p.CommandLine} | ConvertTo-Json -Compress }`],
-    { windowsHide: true, timeout: 10000, cwd: process.env.SystemRoot ?? 'C:\\Windows' });
+      { windowsHide: true, timeout: 10000, cwd: process.env.SystemRoot ?? 'C:\\Windows' }));
+  } catch (error) { throw localPermissionError(error, 'process_identity_inspection', 'powershell.exe'); }
   return stdout.trim() ? JSON.parse(stdout) as LeaseOwner : null;
 }
 
 export async function acquireLease(directory: string, filename: string, inspect: Inspector = inspectOwner) {
-  await mkdir(directory, { recursive: true });
-  const path = join(directory, filename);
-  return guarded(path, () => acquireRecord(path, inspect));
+  try {
+    await mkdir(directory, { recursive: true });
+    const path = join(directory, filename);
+    return await guarded(path, () => acquireRecord(path, inspect));
+  } catch (error) { throw localPermissionError(error, 'lease_file_access'); }
 }
 
 async function acquireRecord(path: string, inspect: Inspector) {

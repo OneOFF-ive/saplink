@@ -51,6 +51,14 @@ saplink token revoke REPLACE_WITH_TOKEN_ID
 | 可选 MCP | `saplink mcp start --port 8765 --json` | `saplink mcp stop --json`，宿主与管理页面保留 |
 | 前台服务 | `saplink serve --port 8765` | 原终端 Ctrl+C |
 
+### 允许公司内网访问 MCP
+
+在 **系统设置 → 允许远程访问 MCP** 切换访问范围。默认关闭，仅监听 `127.0.0.1`。开启后监听所有 IPv4 网卡（`0.0.0.0`）。运行中的 MCP 会在原端口自动重启，已停止的服务保持停止。管理界面始终仅限本机访问。
+
+在 **MCP 服务 → 连接地址** 选择并复制本机或远程地址。远程客户端应选择其网络能访问的网卡 IP。开关保留已有 Host 黑名单，已保存的设置优先于环境变量。黑名单匹配请求中的目标 Host，命中时返回 403。
+
+在 Windows 防火墙中只允许公司内网来源访问 TCP 8765，尤其是使用 `0.0.0.0` 时。客户端用 `http://192.168.0.50:8765/mcp`（换成实际服务器 IP）和原有 Bearer 令牌接入。HTTP 明文传输令牌和 SAP 数据；Host 黑名单不能替代防火墙。管理页仍然只监听本机。现有 ngrok 可继续转发到 `http://127.0.0.1:8765` 并重写上游 Host；匹配的是重写后的值。
+
 查看状态、排查本地环境和重启自身管理的后台服务：
 
 ```powershell
@@ -110,7 +118,7 @@ saplink logs clear --older-than-days 30 --yes --json
 
 上表是与客户端产品无关的配置字段，不是可直接粘贴的产品配置文件。客户端若不能自定义认证头，不能按当前方式连接；具体格式以该客户端说明为准。端口变更后相应修改 URL。
 
-必须使用 `127.0.0.1`，`localhost` 会被 Host 校验拒绝。MCP 拒绝带 Origin 的浏览器请求；不要把管理页面会话当作 MCP 令牌，也不要通过放宽校验让普通网页直接调用 MCP。客户端操作流程见 [操作手册](mcp-client-guide.md)。
+本机建议使用 `127.0.0.1`，以便连接 IPv4 监听器。MCP 拒绝携带 Origin 的请求；管理页面会话不能用作 MCP 令牌。客户端操作流程见 [操作手册](mcp-client-guide.md)。
 
 ## 7. 文件、权限与备份
 
@@ -132,9 +140,11 @@ saplink logs clear --older-than-days 30 --yes --json
 | 现象 | 排查与处理 |
 | --- | --- |
 | HTTP 401 | 核对 MCP Bearer 令牌是否缺失、撤销或混用了管理凭据 |
-| HTTP 403 | 核对是否用了 localhost、错误 Host 或携带 Origin；SAP tool 内部 403 需看其错误类别 |
+| HTTP 403 | 核对 Host 格式、黑名单及是否携带 Origin；SAP tool 内部 403 需看其错误类别 |
 | GET /mcp 返回 405 | 正常：当前没有 GET 事件流，使用支持 POST JSON 响应的 Streamable HTTP 客户端 |
 | CLI 提示捆绑 Node.js 缺失或进程无法启动 | 保留完整错误和退出码，核对实际启动器路径及其安装目录中的 `runtime\node.exe`、`app\dist\cli.js` 是否存在且可访问；2.1.0 会将多种启动异常误报为 Node.js 缺失，不能仅凭该提示判断文件丢失。同一终端可用已核实的捆绑 Node 直接运行 CLI 入口的 `version --json` 比较；若直接运行成功而启动器失败，还需核查环境中的进程、权限及工作目录限制。不要自行覆盖文件或放宽安全策略。新版启动器会区分文件不可访问与 Windows 进程启动错误并报告错误码。 |
+| CLI 返回 `EPERM` / `EACCES` | 查看 `error.details.stage`、`syscall` 和可选的 `executable`。`lease_file_access` 表示运行锁文件访问失败，`process_identity_inspection` 表示进程身份检查失败，`background_process_spawn` 表示后台进程创建失败。用相同 Windows 账号和配置目录，对比 AI 客户端与本机 PowerShell 的结果，再核查客户端沙箱、目录权限和安全软件事件。 |
+| `service status` 返回 `unknown` | 查看 `data.lease.diagnostic`。权限或检查失败不能证明服务停止；先核实实际运行状态再启动。 |
 | 无法添加/编辑连接 | 检查 UI/CLI 是否持有运行锁；先正常停止进程 |
 | `WRITE_DISABLED` | 经用户授权后由管理员在本地启用该连接写入 |
 | `AUTH_FAILED` | 更新 SAP 凭据，重新测试；勿反复重试错误密码 |

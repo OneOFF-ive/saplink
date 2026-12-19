@@ -119,6 +119,35 @@
 .agent-extension-actions { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
 #agent-model-dialog label { display:block; margin:18px 0 10px; }
 #agent-model-dialog input, #agent-model-dialog select { width:100%; margin-top:8px; }
+.agent-key-field { position:relative; }
+#agent-model-dialog .agent-key-field input { margin-top:0; padding-right:48px; }
+.agent-key-field #agent-key-help {
+  position:absolute;
+  right:6px;
+  top:50%;
+  transform:translateY(-50%);
+  display:grid;
+  place-items:center;
+  width:32px;
+  height:32px;
+  padding:6px;
+  border:0;
+  background:transparent;
+  color:var(--muted);
+}
+.agent-key-field #agent-key-help:hover,
+.agent-key-field #agent-key-help[aria-expanded="true"] { background:var(--hover); color:var(--accent); }
+.agent-key-field #agent-key-help svg { width:18px; height:18px; }
+.agent-model-help {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.agent-model-help a { color: var(--accent); text-underline-offset: 2px; }
 #agent-model-dialog .check-row { display:flex; flex-direction:row; }
 #agent-model-dialog .check-row input { width:16px; height:16px; margin:0; flex:0 0 auto; }
 @media (max-width:1100px) { .agent-grid { grid-template-columns:minmax(0,1fr); } #agent-events { max-height:220px; overflow-y:auto; } }

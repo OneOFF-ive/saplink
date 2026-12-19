@@ -19,7 +19,7 @@ import { WriteApprovalStore } from '../../write-approval.js';
 import type { WorkflowEvent } from '../../workflow-progress.js';
 import { acquireLease } from '../../lease.js';
 import { ddicCreationUri } from '../../ddic-definition.js';
-import { ddicUriName } from '../../adt-uri.js';
+import { classInclude, ooCreationUri, ddicUriName } from '../../adt-uri.js';
 
 const snapshotSchema = z.object({ object_uri: z.string(), source_uri: z.string(), version: z.enum(['active','inactive']),
   revision: z.string(), hash: z.string(), source: z.string() }).passthrough();
@@ -107,7 +107,7 @@ export class ClientDrafts {
     const members = [
       ...(task.changes ?? []).map(proposal => ({kind:'change' as const, proposal})),
       ...(task.workflow_proposals ?? []).map(proposal => ({kind:'workflow' as const, proposal})),
-      ...(task.operation_proposals ?? []).filter(p => ['create_program','create_ddic_object','create_function_group','create_function_module'].includes(p.tool))
+      ...(task.operation_proposals ?? []).filter(p => ['create_program','create_oo_object','create_test_include','create_ddic_object','create_function_group','create_function_module'].includes(p.tool))
         .map(proposal => ({kind:'operation' as const, proposal}))
     ].sort((a,b) => a.proposal.created_at.localeCompare(b.proposal.created_at));
     const items = [];
@@ -127,6 +127,12 @@ export class ClientDrafts {
           const include = intent.input.program_kind === 'include';
           order = include ? 0 : 2;
           object = '/sap/bc/adt/programs/' + (include ? 'includes/' : 'programs/') + intent.input.name.toLowerCase();
+        } else if (intent.tool === 'create_test_include') {
+          order = 2;
+          object = sourceObject(intent.input.object_uri) + '/includes/testclasses';
+        } else if (intent.tool === 'create_oo_object') {
+          order = intent.input.oo_kind === 'interface' ? 0 : 1;
+          object = ooCreationUri(intent.input.oo_kind, intent.input.name);
         } else if (intent.tool === 'create_function_group') {
           order = 0;
           object = '/sap/bc/adt/functions/groups/' + intent.input.name.toLowerCase();
@@ -943,6 +949,9 @@ export class ClientDrafts {
       const activated = await this.authorized(task,'activate_objects',{connection_id:task.connection_id,
         objects:[{object_uri:saved.object_uri,expected_revision:saved.revision}],request_id:state.activation_id},state);
       results.push(activated);
+      if (activated.error?.code === 'ACTIVATION_SCOPE_INVALID' && activated.write_dispatched === false &&
+          saved.object_uri.startsWith('/sap/bc/adt/oo/classes/'))
+        throw new AppError('ACTIVATION_SCOPE_INVALID', '尚未激活。请让助手核对同一类中的其他改动，审阅后一起激活。');
       if (activated.status !== 'success' || activated.outcome !== 'confirmed' || activated.warnings?.includes('APPROVAL_RESULT_PERSIST_FAILED')) {
         state.activation = 'uncertain'; throw new AppError('AGENT_ACTIVATION_UNKNOWN','激活未确认完成，请等待助手核实。');
       }
@@ -957,7 +966,7 @@ export class ClientDrafts {
         const savedCode=observations?.find(item=>item.snapshot===saved.version||item.data?.version===saved.version)?.data?.source;
         if(!activeCode||typeof savedCode!=='string'||!sameSavedSource(activeCode.source,savedCode))
           throw new AppError('AGENT_CHANGE_STALE','已激活，但当前活动源码发生变化，已停止提交 ATC。');
-        const result = await this.authorized(task,'run_atc',{connection_id:task.connection_id,object_uri:saved.object_uri,
+        const result = await this.authorized(task,'run_atc',{connection_id:task.connection_id,object_uri:classInclude(saved.object_uri)?.owner ?? saved.object_uri,
           check_variant:variant,request_id:randomUUID(),confirm_execution:true},state);
         results.push(result);
         if(result.status!=='success')state.recovery_required=true;

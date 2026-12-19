@@ -64,6 +64,29 @@
 .service-endpoint dd { min-width:0; flex:1; justify-content:flex-end; }
 .service-endpoint code { overflow-wrap:anywhere; white-space:normal; }
 .service-endpoint .icon-button { flex-shrink:0; }
+.management-card .address-picker { display:flex; min-width:0; width:340px; height:40px; justify-content:space-between; gap:8px; background:var(--surface); font-variant-numeric:tabular-nums; }
+.address-picker span, #mcp-address-menu .composer-option-text>span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.address-picker svg { flex:none; color:var(--muted); }
+.address-picker[aria-expanded=true] { background:var(--hover); }
+.address-picker[aria-expanded=true] svg { transform:rotate(180deg); }
+.network-card .management-card-heading { margin:0; flex-direction:row; align-items:center; }
+#mcp-host-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin-top:18px; padding-top:16px; border-top:1px solid var(--border); }
+#mcp-host-form label, #mcp-host-hint { grid-column:1/-1; margin:0; }
+#mcp-host-form label { display:flex; flex-direction:row; justify-content:flex-start; align-items:center; gap:8px; font-size:13px; color:var(--text); font-weight:600; }
+#host-count { padding:2px 7px; border-radius:12px; background:var(--selected); color:var(--accent); font-size:11px; }
+.host-editor { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:7px 10px; background:var(--subtle); border:1px solid var(--border); border-radius:10px; }
+.host-editor:focus-within { border-color:var(--accent); }
+.host-editor>svg { width:16px; height:16px; color:var(--muted); margin-right:3px; }
+#host-tags { display:contents; }
+.host-tag { display:inline-flex; align-items:center; max-width:100%; padding:2px 3px 2px 9px; gap:4px; background:var(--selected); color:var(--text); border-radius:7px; font-size:12px; }
+.host-tag span { overflow-wrap:anywhere; }
+.host-tag .icon-button { width:21px; min-height:21px; height:21px; padding:3px; flex:none; color:var(--muted); }
+.host-tag .icon-button:hover { color:var(--danger-text); }
+#mcp-blocked-hosts { margin:0; flex:1 1 140px; min-width:0; height:26px; padding:0 3px; border:0; background:transparent; outline:none; box-shadow:none; font-size:12px; }
+#mcp-remote-access { display:flex; align-items:center; justify-content:flex-start; flex:none; width:42px; min-height:24px; height:24px; padding:3px; border:0; border-radius:16px; background:var(--muted); transition:background-color .15s; }
+#mcp-remote-access::before { content:""; width:18px; height:18px; background:white; border-radius:50%; box-shadow:0 1px 3px #0003; transition:transform .15s; }
+#mcp-remote-access[aria-checked=true] { background:var(--accent); }
+#mcp-remote-access[aria-checked=true]::before { transform:translateX(18px); }
 #tokens-view .table-wrap { margin:0; border-radius:9px; box-shadow:none; }
 #tokens-view td { height:64px; padding:14px 16px; }
 #tokens-view td strong { font-size:13px; margin:0; }

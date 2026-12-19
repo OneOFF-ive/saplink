@@ -30,6 +30,37 @@ export function ddicUriName(uri: string) {
   return ddicSourcePath.exec(uri)?.[1].toUpperCase();
 }
 
+// A registered namespace is encoded inside the name, never a separate path segment.
+export function ooTarget(uri: string) {
+  const match = /^\/sap\/bc\/adt\/oo\/(classes|interfaces)\/((?:%2[fF][a-zA-Z0-9_]+%2[fF])?[a-zA-Z0-9_]+)(?:\/source\/main)?$/.exec(uri);
+  if (!match) return undefined;
+  return {
+    object: uri.replace(/\/source\/main$/, ''),
+    type: match[1] === 'classes' ? 'CLAS/OC' : 'INTF/OI',
+    name: decodeURIComponent(match[2]).toUpperCase()
+  };
+}
+
+export type OoKind = 'class' | 'interface';
+export function ooCreationUri(kind: OoKind, name: string) {
+  return '/sap/bc/adt/oo/' + (kind === 'class' ? 'classes/' : 'interfaces/') + encodeURIComponent(name.toLowerCase());
+}
+
+export function classInclude(uri: string) {
+  const match = /^(.*)\/includes\/(definitions|implementations|macros|testclasses)$/.exec(uri);
+  if (!match) return;
+  const owner = ooTarget(match[1]);
+  if (owner?.type === 'CLAS/OC' && owner.object === match[1])
+    return { owner: owner.object, kind: match[2] };
+}
+
+export function transportObjectUri(uri: string) {
+  const include = classInclude(uri);
+  if (include) return include.owner;
+  return ooTarget(uri)?.object ?? programUri(uri);
+}
+
 export function sourceObjectUri(uri: string) {
-  return ddicUriName(uri) ? adtUri(uri).replace(/\/source\/main$/i,'') : programUri(uri);
+  if (classInclude(uri)) return uri;
+  return ddicUriName(uri) ? adtUri(uri).replace(/\/source\/main$/i,'') : transportObjectUri(uri);
 }

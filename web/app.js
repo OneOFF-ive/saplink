@@ -35,6 +35,115 @@ function buttonIcon(name, title, action, disabled = false, danger = false) {
   button.onclick = action; return button;
 }
 function badge(text, kind) { return element('span', text, `badge ${kind}`); }
+const remoteAccess = $('#mcp-remote-access');
+const hostForm = $('#mcp-host-form');
+const blockedHosts = $('#mcp-blocked-hosts');
+function pendingHosts(hostEntries) {
+  const input = blockedHosts.value.split(/[,，\r\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  return [...new Set([...hostEntries, ...input])];
+}
+function currentHosts() {
+  return (state.mcp_blocked_hosts ?? '').split(',').filter(Boolean);
+}
+function renderHosts() {
+  const hostEntries = currentHosts();
+  $('#host-count').textContent = hostEntries.length;
+  $('#host-tags').replaceChildren(...hostEntries.map(host => {
+    const tag = element('span', undefined, 'host-tag');
+    const remove = buttonIcon('x', '移除 ' + host, () => {
+      saveHosts(hostEntries.filter(entry => entry !== host));
+    }, working);
+    remove.type = 'button';
+    tag.append(element('span', host), remove);
+    return tag;
+  }));
+  blockedHosts.placeholder = hostEntries.length ? '继续添加…' : '输入域名或 IP，回车添加';
+  icons();
+}
+async function saveHosts(entries) {
+  if (working || hostForm.hidden) return;
+  await saveNetwork({ blocked_hosts: entries.join(',') });
+  if (document.activeElement === document.body) blockedHosts.focus();
+}
+function commitHosts() {
+  const hosts = currentHosts();
+  const next = pendingHosts(hosts);
+  if (next.length === hosts.length) blockedHosts.value = '';
+  else saveHosts(next);
+}
+blockedHosts.oninput = event => {
+  if (!event.isComposing && /[,，]/.test(blockedHosts.value)) commitHosts();
+};
+blockedHosts.onpaste = event => {
+  const text = event.clipboardData.getData('text');
+  if (!/[,，\r\n]/.test(text)) return;
+  event.preventDefault();
+  blockedHosts.setRangeText(text.replace(/[\r\n]+/g, ','), blockedHosts.selectionStart, blockedHosts.selectionEnd, 'end');
+  commitHosts();
+};
+const endpoints = $('#mcp-endpoints');
+let switchingNetwork = false;
+function renderNetwork() {
+  const bind = state.mcp_bind_address ?? '127.0.0.1';
+  const remote = !bind.startsWith('127.');
+  remoteAccess.disabled = working || switchingNetwork || !state.mcp_bind_address;
+  if (!switchingNetwork) remoteAccess.setAttribute('aria-checked', String(remote));
+  hostForm.hidden = !remote || remoteAccess.getAttribute('aria-checked') !== 'true';
+  if (!remote) blockedHosts.value = '';
+  blockedHosts.disabled = working || hostForm.hidden;
+  renderHosts();
+  $('#mcp-network-status').textContent = switchingNetwork
+    ? (state.running ? '正在重启 MCP 服务…' : '正在保存…')
+    : remote ? '已允许远程访问，请仅在可信网络使用' : '仅限本机访问';
+  $('#mcp-scope').textContent = remote ? '允许远程访问' : '仅本机访问';
+  $('#mcp-bind-address').textContent = bind;
+  const addresses = state.mcp_addresses ?? ['127.0.0.1'];
+  const selected = endpoints.value;
+  endpoints.replaceChildren(...addresses.map(address => {
+    const label = address.startsWith('127.') ? '本机' : '远程';
+    return new Option(label + ' · http://' + address + ':' + $('#port').value + '/mcp', address);
+  }));
+  if (addresses.includes(selected)) endpoints.value = selected;
+  $('#mcp-address-picker').hidden = addresses.length < 2;
+  $('#mcp-url').hidden = addresses.length > 1;
+  $('#copy-url').disabled = !addresses.length;
+  updateEndpoint();
+}
+function updateEndpoint() {
+  $('#mcp-address-picker span').textContent = endpoints.selectedOptions[0]?.text ?? '';
+  $('#mcp-url').textContent = endpoints.value
+    ? 'http://' + endpoints.value + ':' + $('#port').value + '/mcp' : '暂无可用地址';
+}
+endpoints.onchange = updateEndpoint;
+remoteAccess.onclick = async () => {
+  if (remoteAccess.disabled) return;
+  const enabled = remoteAccess.getAttribute('aria-checked') !== 'true';
+  remoteAccess.setAttribute('aria-checked', String(enabled));
+  await saveNetwork({ remote_access: enabled });
+};
+hostForm.onsubmit = event => {
+  event.preventDefault();
+  commitHosts();
+};
+async function saveNetwork(input) {
+  const previousCount = currentHosts().length;
+  switchingNetwork = working = true;
+  render();
+  try {
+    const result = await api('settings/mcp-network', 'PUT', input);
+    state.mcp_bind_address = result.settings.bind_address;
+    state.mcp_blocked_hosts = result.settings.blocked_hosts;
+    if ('blocked_hosts' in input && currentHosts().length > previousCount) blockedHosts.value = '';
+    if (result.restarted) toast('MCP 服务已重启');
+    else if ('blocked_hosts' in input) toast('Host 黑名单已保存');
+  } catch (error) { toast(error.message, true); }
+  finally {
+    try { state = await api('state'); }
+    catch (error) { toast(error.message, true); }
+    switchingNetwork = working = false;
+    render();
+  }
+}
 let updateChecking = false;
 let updateCheckError = '';
 let updateRequested = false;
@@ -165,7 +274,7 @@ function render() {
   $('#start-service').hidden = state.running; $('#stop-service').hidden = !state.running;
   $('#port').disabled = working || state.running;
   if (state.running) $('#port').value = state.mcp_port;
-  $('#mcp-url').textContent = `http://127.0.0.1:${$('#port').value}/mcp`;
+  renderNetwork();
   $('#add-connection').disabled = working || state.running; $('#empty-add').disabled = working || state.running;
   for (const selector of ['#start-service', '#stop-service', '#create-token', '#clear-cache', '#clear-logs', '#log-days']) $(selector).disabled = working;
   icons();
@@ -347,10 +456,13 @@ function showView(name) {
   $('#breadcrumb').textContent = labels[name];
   $('#top-status').textContent = name === 'agent' ? '只读 Agent' : state.running ? 'CLI · MCP 已启用' : 'CLI 模式';
 }
-for (const node of document.querySelectorAll('.nav')) node.onclick = () => showView(node.dataset.view);
+for (const node of document.querySelectorAll('.nav')) node.onclick = () => {
+  showView(node.dataset.view);
+
+};
 $('#add-connection').onclick = $('#empty-add').onclick = () => openConnection();
 $('#search').oninput = render;
-$('#port').oninput = () => { $('#mcp-url').textContent = `http://127.0.0.1:${$('#port').value}/mcp`; };
+$('#port').oninput = renderNetwork;
 let editingToken;
 function openTokenName(token) {
   editingToken = token;
@@ -493,10 +605,16 @@ if (!adminKey) $('#locked').hidden = false;
 else refresh().catch(error => toast(error.message, true));
 
 setInterval(async () => {
-  if (!adminKey || document.hidden) return;
+  if (!adminKey || document.hidden || switchingNetwork) return;
   try {
     const latest = await api('state');
-    const changed = state.running !== latest.running || state.mcp_port !== latest.mcp_port || state.busy !== latest.busy;
+    if (switchingNetwork) return;
+    const changed = state.running !== latest.running || state.mcp_port !== latest.mcp_port || state.busy !== latest.busy ||
+      state.mcp_bind_address !== latest.mcp_bind_address || state.mcp_blocked_hosts !== latest.mcp_blocked_hosts ||
+      String(state.mcp_addresses) !== String(latest.mcp_addresses);
+    state.mcp_blocked_hosts = latest.mcp_blocked_hosts;
+    state.mcp_bind_address = latest.mcp_bind_address;
+    state.mcp_addresses = latest.mcp_addresses;
     state.running = latest.running; state.mcp_port = latest.mcp_port; state.busy = latest.busy;
     state.update = latest.update; state.update_install = latest.update_install;
     if (changed) render(); else renderUpdate();

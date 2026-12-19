@@ -143,7 +143,7 @@ Web 管理端口独立于 MCP，默认监听 127.0.0.1:8766。启动生成随机
 - 端点：`http://127.0.0.1:8765/mcp`，端口可配置。
 - 传输：Streamable HTTP，使用官方 SDK，支持初始化及协议版本协商。
 - 认证：`Authorization: Bearer <token>`；服务端存储令牌校验值，不保存令牌明文。
-- 网络：固定绑定 127.0.0.1，Host 要求 127.0.0.1:端口；localhost 被拒绝，所有带 Origin 的请求被拒绝。
+- 网络：默认绑定 127.0.0.1，系统设置的远程访问开关切换 127.0.0.1 和 0.0.0.0，保留已有 Host 黑名单，运行中按原端口重启；拒绝格式无效、命中黑名单或携带 Origin 的请求。
 - 会话：MCP 使用无状态传输，每个 POST 建立 SDK server/transport，响应结束后关闭；每个请求仍需认证。SAP 会话按连接保留。
 - HTTP 行为：POST /mcp 由 SDK 处理，GET、DELETE 及其他方法返回 405，没有 GET 事件流。
 - 限制：JSON 请求体 2 MiB；source 字符串最多 1,048,576 个 JavaScript 字符；列表 limit 默认 100、最大 500；激活列表最多 20；HTTP 在途请求（包含认证阶段）最多 16，操作队列最多 100，内存写请求索引最多 512 条。认证失败、连接断开和响应结束都释放请求名额。
@@ -187,7 +187,7 @@ Web 管理端口独立于 MCP，默认监听 127.0.0.1:8766。启动生成随机
 
 update_source 在解析源码对象 URI 后提供 source_save：saved 为 false（未发出保存）、unknown（已发出但未确认接受）或 true（SAP 接受保存）；verification 为 not_run、pending、passed、failed 或 unavailable。读回成功才提供 inactive_revision，不推测未读到的版本。校验失败仍保留 saved=true，顶层 error/outcome=partial，并提供先读取草稿的 next_action；读回失败为 unavailable。该状态不包含源码或锁句柄，重复请求缓存保留它，但缓存结果不是实时状态。源码比较策略不变，不自动覆盖草稿或激活。
 
-list_connections 显式返回 base_url、client、language、username 和写入策略以辨识系统，不含凭据或令牌。create_program/create_function_module 返回下一步 read_source 调用（初始请求 inactive），通过 SAP 元数据发现源码地址；版本不存在时应显式读取 active。create_function_group 指引读取组快照，不提供虚构的 source/main。创建后的指引不额外访问 SAP，不影响创建成功状态。
+list_connections 显式返回 base_url、client、language、username 和写入策略以辨识系统，不含凭据或令牌。create_program/create_oo_object/create_function_module 返回下一步 read_source 调用（初始请求 inactive），通过 SAP 元数据发现源码地址；版本不存在时应显式读取 active。create_function_group 指引读取组快照，不提供虚构的 source/main。创建后的指引不额外访问 SAP，不影响创建成功状态。
 
 update_source 兼容 source_uri，并接受 object_uri；至少提供一个，同时提供时校验两者一致。主源码 URI 来自锁内读取的元数据，未发现前 source_save 不填写推测的 source_uri。expected_revision 仍必填；VERSION_CONFLICT 返回已观察到的版本 revision 和读取指引，禁止客户端据此盲目覆盖或自动重试，缓存中的错误信息不是实时快照。
 
@@ -217,7 +217,7 @@ CSRF 获取和更新由适配器处理。只有明确尚未执行的请求才可
 
 验证连接写入策略、命名、目标包、对象不存在及传输任务，再通过 ADT 创建对象，返回真实 URI。远程创建存在竞态，以 SAP 返回为准。`$TMP` 可省略任务；其他包省略任务时先执行 ADT transportchecks 检查，通过独立无状态会话传入对象 URI 和包，CTS OPERATION=I 表示对象加入变更记录。仅成功响应 RESULT=S 且 RECORDING、KORRFLAG 明确为空时确认无需任务；RECORDING=X 时要求任务。其他响应及查询失败均阻止写入，返回 TRANSPORT_CHECK_UNAVAILABLE。显式任务直接交由 SAP 校验，不缓存查询、不自动选任务、不试写探测。源码及对象创建流程不自动创建传输请求；创建请求必须显式调用 create_transport_request，不提供释放请求功能。
 
-create_transport_request 是写操作，复用连接 write_enabled、串行队列、新会话预检、JSONL 日志和 request_id 索引。针对已存在或待创建的 Program、Include、函数组或函数模块及目标包，先执行只读 CTS 检查；明确无需记录或无法确认时，不发出创建。通过 ADT /cts/transports 创建后验证返回编号格式，再通过当前用户传输列表，在可修改 Workbench 请求中查找该编号或其所属任务，以区分请求与任务。仅返回当前用户最多 20 个任务及截断标志，不自动选定任务，不创建源码对象，不释放请求。
+create_transport_request 是写操作，复用连接 write_enabled、串行队列、新会话预检、JSONL 日志和 request_id 索引。针对已存在或待创建的 Program、Include、函数组或函数模块，以及全局类、接口及其目标包，先执行只读 CTS 检查；明确无需记录或无法确认时，不发出创建。通过 ADT /cts/transports 创建后验证返回编号格式，再通过当前用户传输列表，在可修改 Workbench 请求中查找该编号或其所属任务，以区分请求与任务。仅返回当前用户最多 20 个任务及截断标志，不自动选定任务，不创建源码对象，不释放请求。
 
 创建后读回失败返回 TRANSPORT_VERIFY_FAILED/outcome=partial，保留 created=true、transport_number 和后续查询指引；创建响应不含有效编号返回 TRANSPORT_RESPONSE_INVALID/outcome=unknown，不能断言未创建。网络失败不自动重放；本地 request_id 索引仅覆盖当前进程，不保证跨重启恰好创建一次。未知结果必须先查询，未提供自动回滚或删除请求功能。
 
@@ -235,7 +235,7 @@ create_transport_request 是写操作，复用连接 write_enabled、串行队�
 → 返回已完成步骤与最终状态
 ```
 
-当前不使用 ETag 或 If-Match；revision 由连接 ID、源码 URI、active/inactive 版本及源码 SHA-256 生成，在锁内重读并校验。写入支持 Program、Include、函数模块及函数组 Include 的 source/main，函数组容器不能作为源码修改。预期版本不一致，或从 active revision 覆盖不同 inactive 草稿时，返回 VERSION_CONFLICT。
+当前不使用 ETag 或 If-Match；revision 由连接 ID、源码 URI、active/inactive 版本及源码 SHA-256 生成，在锁内重读并校验。写入支持全局类、全局接口、Program、Include、函数模块及函数组 Include 的 source/main，函数组容器不能作为源码修改。create_test_include 在所属类锁内核对主源码版本和 Include 列表，创建后读取非活动测试源码验证，不自动激活。全局类的 definitions、implementations、macros 和 testclasses 按独立源码校验版本，使用所属类的锁和 CTS 信息。激活前比对未选中部分的活动和非活动内容，阻止夹带未审阅的修改。同一类只发送一个激活目标，按选中的各份源码分别读回验证。预期版本不一致，或从 active revision 覆盖不同 inactive 草稿时，返回 VERSION_CONFLICT。
 
 保存后的读回比较统一换行格式并忽略纯空行，但保留多行字面量中的空行；非空行的顺序、缩进、注释和字符串仍参与比较。受支持的函数定义另按参数 token 等价比较，实现区不折叠非空行。revision 和 hash 始终基于后端实际文本生成。
 

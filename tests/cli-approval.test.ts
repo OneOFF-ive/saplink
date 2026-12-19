@@ -29,6 +29,8 @@ test('Client review and approval bind every supported operation and share the ex
     const service = new ApprovalService(f.store, noRead), connection_id = f.connection.connection_id;
     const uri = '/sap/bc/adt/programs/programs/ztest';
     const actions = [
+      ['create_oo_object', { name: 'ZTEST', oo_kind: 'class', description: 'test', package_name: '$TMP' }],
+      ['create_test_include', { object_uri: '/sap/bc/adt/oo/classes/ztest', version: 'inactive', expected_revision: 'a'.repeat(64) }],
       ['create_program', { name: 'ZTEST', description: 'test', package_name: '$TMP' }],
       ['create_function_group', { name: 'ZGROUP', description: 'test', package_name: '$TMP' }],
       ['create_function_module', { name: 'ZFUNC', description: 'test', function_group_uri: '/sap/bc/adt/functions/groups/zgroup' }],

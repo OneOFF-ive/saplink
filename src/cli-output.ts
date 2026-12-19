@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { AppError, safeError } from './errors.js';
 import { connectionFieldHints } from './config.js';
+import { localPermissionError } from './local-errors.js';
 
 export function cliFailure(error: unknown) {
+  error = localPermissionError(error, 'local_operation');
   if (error instanceof AppError) return safeError(error);
   if (error instanceof z.ZodError) {
     const fields = [...new Set(error.issues.map(issue => issue.path[0] === 'rfc' && issue.path.length > 1

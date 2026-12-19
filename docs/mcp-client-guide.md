@@ -86,19 +86,21 @@ MCP 独立提供 SAP 写入工具，不需要 SapLink 客户端审批，也不�
 | 表或 DDIC/CDS 查询 | `query_table` | table_name、可选 fields、filters、limit |
 | 关联和聚合 | `query_sql` | sql、limit、可选 pagination 或 cursor |
 | 客户出口/BAdI/增强查询 | `search_enhancements` | query、type、limit |
+| 创建测试类 Include | `create_test_include` | 所属类的 object_uri、version、expected_revision、可选 transport_task、request_id |
+| 创建全局类或接口 | `create_oo_object` | oo_kind（class 或 interface）、name、description、package_name、可选 transport_task、request_id |
 | 创建 Program/Include 壳 | `create_program` | name、description、package_name、program_kind、可选 transport_task、request_id |
 | 创建 DDIC 结构或透明表 | `create_ddic_object` | ddic_kind、name、description、package_name、完整 source、可选 transport_task、request_id |
 | 创建函数组 | `create_function_group` | name、description、package_name、可选 transport_task、request_id |
 | 创建空函数模块 | `create_function_module` | name、description、function_group_uri、可选 transport_task、request_id |
 | 查看组成员 | `list_function_group_members` | function_group_uri、limit |
 | 读取组快照 | `get_function_group` | function_group_uri |
-| 保存主源码 | `update_source` | object_uri 或 source_uri、source 或 edits、expected_revision、可选 version/include_source/transport_task、request_id |
+| 保存主源码或类 Include | `update_source` | object_uri 或 source_uri、source 或 edits、expected_revision、可选 version/include_source/transport_task、request_id |
 | 检查源码 | `syntax_check` | object_uri、version |
 | 激活源码或函数组 | `activate_objects` | objects 中各 object_uri/expected_revision、request_id |
 | 查看请求和任务 | `list_transport_requests` | 连接，可选 transport_number 定向查询；无状态过滤参数 |
 | 显式创建 Workbench 请求 | `create_transport_request` | object_uri、package_name、description、request_id |
 
-创建名称要求 Z/Y 开头、大写字母/数字/下划线；程序和函数模块最多 30 字符，函数组最多 26 字符。description 为 1–60 字符。没有独立模板工具、任意文件工具、执行程序工具、删除工具或释放传输请求工具。读取仅限后端发现的主源码，不承诺任意对象类型都可编辑。
+创建名称要求 Z/Y 开头、大写字母/数字/下划线；程序、类、接口和函数模块最多 30 字符，函数组最多 26 字符。description 为 1–60 字符。没有独立模板工具、任意文件工具、执行程序工具、删除工具或释放传输请求工具。创建类或接口后先读取 SAP 生成的非活动源码。若需创建缺失的测试类 Include，优先用类的非活动版本调用 `create_test_include`，再按 next_action 读取。类主源码返回的 `class_includes` 包含可用的本地定义、实现、宏和测试类。用其中的 `object_uri` 分别读取和保存，激活时一次提交同一类的所有已变更源码及各自的非活动 revision。
 
 ## 4. 如何解释返回结果
 
@@ -240,7 +242,7 @@ SAP 可能重建定义区格式。已支持语法允许 token 等价的格式变
 
 ### 多对象依赖与联合激活
 
-互相依赖的修改应先全部保存为 inactive，然后将本次已审阅、已授权的对象集合一次交给 `activate_objects`。最多选择 20 个顶层对象；函数组展开成员不占此顶层计数，每组仍限 500 个成员。对象范围包括程序、Include、函数模块、函数组以及具有可核实非活动版本的 DDIC 结构和透明表。
+互相依赖的修改应先全部保存为 inactive，然后将本次已审阅、已授权的对象集合一次交给 `activate_objects`。最多选择 20 个顶层对象；函数组展开成员不占此顶层计数，每组仍限 500 个成员。对象范围包括已有全局类、全局接口、程序、Include、函数模块、函数组以及具有可核实非活动版本的 DDIC 结构和透明表。
 
 `create_ddic_object` 通过支持源码式 DDIC 创建的 SAP ADT 后端保存完整定义。传 `ddic_kind: "structure"` 和 `DEFINE STRUCTURE`，或 `ddic_kind: "table"` 和 `DEFINE TABLE`。名称为 Z/Y 开头，结构最多 30 字符，表最多 16 字符。保存成功后使用返回的 `object_uri` 与 `revision` 单独激活。数据库表独立的技术设置由 SAP 管理。创建或保存结果不确定时先核对 SAP 当前对象，再决定下一步。
 

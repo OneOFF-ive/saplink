@@ -127,7 +127,11 @@ function Copy-VcRuntime([string]$Arch, [string]$Stage, [string]$NativeDirectory)
     $suffix = if ($Arch -eq 'x64') { 'amd64' } else { 'arm64' }
     $file = Join-Path $extract "dlls\$($name)_$suffix"
     $dllSignature = Get-AuthenticodeSignature -LiteralPath $file
-    if ($dllSignature.Status -ne 'Valid' -or $dllSignature.SignerCertificate.Subject -notmatch '^CN=Microsoft (Corporation|Windows Software Compatibility Publisher), O=Microsoft Corporation,') { throw "Invalid runtime DLL signature: $name" }
+    # Windows can report its trusted catalog signature instead of the embedded signer.
+    $subject = $dllSignature.SignerCertificate.Subject
+    $knownPublisher = $subject -match '^CN=Microsoft (Corporation|Windows Software Compatibility Publisher), O=Microsoft Corporation,'
+    $windowsCatalog = $dllSignature.SignatureType -eq 'Catalog' -and $subject -match '^CN=Microsoft Windows, O=Microsoft Corporation,'
+    if ($dllSignature.Status -ne 'Valid' -or !($knownPublisher -or $windowsCatalog)) { throw "Invalid runtime DLL signature: $name" }
     # libuv uses LOAD_WITH_ALTERED_SEARCH_PATH: addon dependencies must sit
     # beside the .node file, rather than beside the node.exe executable.
     Copy-Item -LiteralPath $file -Destination (Join-Path $NativeDirectory $name)

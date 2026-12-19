@@ -38,10 +38,18 @@
   let planView;
   let localScriptView, localScriptWorking = false, localWorkKey;
   const isPlanItem = record => record.kind !== 'operation' ||
-    ['create_program','create_ddic_object','create_function_group','create_function_module'].includes(record.p.tool);
+    ['create_program','create_oo_object','create_test_include','create_ddic_object','create_function_group','create_function_module'].includes(record.p.tool);
   const isDdicUri = uri => /^\/sap\/bc\/adt\/ddic\/(?:tables|structures)\//i.test(uri??'');
   const isDdicDraft = proposal => proposal.tool==='create_ddic_object'||isDdicUri(proposal.object_uri??proposal.plan?.object_uri);
-  const draftObject = proposal => proposal.object_label ?? proposal.object_uri?.split('/').filter(Boolean).at(-1);
+  function draftObject(proposal) {
+    const uri = proposal.object_uri ?? proposal.plan?.object_uri;
+    const part = uri?.match(/\/oo\/classes\/([^/]+)\/includes\/(definitions|implementations|macros|testclasses)$/);
+    if (part) {
+      const labels = {definitions:'本地类定义', implementations:'本地类实现', macros:'宏', testclasses:'测试类'};
+      return part[1].toUpperCase() + ' · ' + labels[part[2]];
+    }
+    return proposal.object_label ?? uri?.split('/').filter(Boolean).at(-1);
+  }
   let pendingUploads = [];
   let pendingReferences = [];
   let pendingWebsites = [];
@@ -80,7 +88,7 @@
   toolNames.propose_program_workflow='生成任务计划';
   toolNames.get_atc_configuration='读取 ATC 配置';
   toolNames.list_transport_requests='读取传输请求';
-  const operationNames = { create_program:'创建程序或 Include', create_ddic_object:'创建字典对象', create_function_group:'创建函数组',
+  const operationNames = { create_test_include:'创建测试类 Include', create_oo_object:'创建全局类或接口', create_program:'创建程序或 Include', create_ddic_object:'创建字典对象', create_function_group:'创建函数组',
     create_function_module:'创建函数模块', create_transport_request:'创建传输请求', activate_objects:'联合激活', run_atc:'执行 ATC', run_unit_tests:'执行 ABAP Unit' };
   function connectionLabel(c) { return `${c.name} · Client ${c.client}`; }
   function chosenWriteMode() {
@@ -184,7 +192,7 @@
       seenSources.add(object_uri);
       if (state.activation) continue;
       if (grouped && planMembers.includes(kind + ':' + p.id)) continue;
-      const button = element('button', '待激活 · ' + object_uri.split('/').filter(Boolean).at(-1));
+      const button = element('button', '待激活 · ' + draftObject(state.saved_source));
       button.type = 'button';
       button.onclick = () => void openDraft(kind, p.id, true);
       cards.push(button);
@@ -256,8 +264,15 @@
   function creationSummary(proposal) {
     const tool = proposal.plan?.action ?? proposal.tool;
     const input = proposal.plan ?? proposal.intent?.input;
-    if (!input || !['create_program','create_ddic_object','create_function_group','create_function_module'].includes(tool)) return;
-    const type = tool === 'create_ddic_object' ? (input.ddic_kind==='table'?'数据库表':'字典结构')
+    if (!input || !['create_program','create_oo_object','create_test_include','create_ddic_object','create_function_group','create_function_module'].includes(tool)) return;
+    if (tool === 'create_test_include') {
+      const owner = input.object_uri.split('/').at(-1).toUpperCase();
+      return { title: '为 ' + owner + ' 创建测试类 Include', fields: [
+        ['所属类', owner], ['传输任务', input.transport_task], ['初始源码', '由 SAP 生成，不写入测试代码或激活类']
+      ] };
+    }
+    const type = tool === 'create_oo_object' ? (input.oo_kind==='class'?'全局类':'全局接口')
+      : tool === 'create_ddic_object' ? (input.ddic_kind==='table'?'数据库表':'字典结构')
       : tool === 'create_function_group' ? '函数组' : tool === 'create_function_module' ? '函数模块'
       : ({report:'ABAP 报表', include:'Include 程序', module_pool:'模块池程序',
           subroutine_pool:'子例程池程序'}[input.program_kind ?? 'report'] ?? 'ABAP 程序');
@@ -589,7 +604,7 @@
       const description = element('span', undefined, 'change-history-description');
       description.append(element('strong', title));
       const date = new Date(p.created_at);
-      const object = p.object_label ?? (p.object_uri ?? state?.saved_source?.object_uri)?.split('/').filter(Boolean).at(-1);
+      const object = draftObject(p) ?? draftObject(state?.saved_source ?? {});
       description.append(element('small', [object, Number.isNaN(date.getTime()) ? '' : date.toLocaleString('zh-CN')].filter(Boolean).join(' · ')));
       button.append(description, element('span', draftLabel(state), 'badge neutral'));
       button.onclick = () => void openDraft(kind, p.id);
@@ -1676,7 +1691,7 @@
     const skillMenu=menu.id==='agent-skill-add-menu';
     const width=Math.min(Math.max(rect.width,connectionMenu?208:skillMenu?180:writeMenu?320:340),innerWidth-24);
     menu.style.width=width+'px';menu.style.left=Math.max(12,Math.min(leftAligned?rect.left:rect.right-width,innerWidth-width-12))+'px';
-    const below=(skillMenu||connectionMenu)&&rect.bottom+menu.offsetHeight+20<=innerHeight;
+    const below=(skillMenu||connectionMenu||menu.id==='mcp-address-menu')&&rect.bottom+menu.offsetHeight+20<=innerHeight;
     menu.style.top=Math.max(12,Math.min(below?rect.bottom+8:rect.top-menu.offsetHeight-8,innerHeight-menu.offsetHeight-12))+'px';
   }
   function openComposerMenu(button,menu,items,current,onSelect) {
@@ -1702,7 +1717,7 @@
   }
   const skillAddButton=$('#agent-skill-add'),skillAddMenu=$('#agent-skill-add-menu');
   const connectionPicker=$('#agent-connection-picker'),connectionMenu=$('#agent-connection-menu');
-  for (const [button,menu] of [[$('#agent-model-label'),$('#agent-model-menu')],[$('#agent-model-tuning'),$('#agent-tuning-menu')],[$('#agent-write-mode'),$('#agent-write-menu')],[skillAddButton,skillAddMenu],[connectionPicker,connectionMenu]]) {
+  for (const [button,menu] of [[$('#agent-model-label'),$('#agent-model-menu')],[$('#agent-model-tuning'),$('#agent-tuning-menu')],[$('#agent-write-mode'),$('#agent-write-menu')],[skillAddButton,skillAddMenu],[connectionPicker,connectionMenu],[$('#mcp-address-picker'),$('#mcp-address-menu')]]) {
     const reposition=()=>{if(menu.matches(':popover-open'))positionComposerMenu(button,menu);};
     window.addEventListener('resize',reposition);window.addEventListener('scroll',reposition,true);
     menu.addEventListener('toggle',()=>{
@@ -1719,11 +1734,12 @@
       event.preventDefault();options[next]?.focus();
     };
   }
-  connectionPicker.onclick=()=>{
-    const select=$('#agent-connection');
+  $('#mcp-address-picker').onclick=()=>showSelectMenu($('#mcp-address-picker'),$('#mcp-address-menu'),$('#mcp-endpoints'));
+  connectionPicker.onclick=()=>showSelectMenu(connectionPicker,connectionMenu,$('#agent-connection'));
+  function showSelectMenu(button,menu,select) {
     if(select.disabled)return;
     const items=[...select.options].filter(option=>!option.disabled).map(option=>({value:option.value,label:option.text}));
-    openComposerMenu(connectionPicker,connectionMenu,items,select.value,value=>{
+    openComposerMenu(button,menu,items,select.value,value=>{
       if(select.disabled)return;
       select.value=value;
       select.dispatchEvent(new Event('change',{bubbles:true}));
@@ -2707,11 +2723,18 @@
   }
   $('#agent-settings').onclick = () => void openAgentSettings();
   $('#agent-configure-model').onclick = () => void openAgentSettings();
+  $('#agent-key-help').onclick = () => {
+    const hint = $('#agent-api-key-hint');
+    hint.hidden = !hint.hidden;
+    $('#agent-key-help').setAttribute('aria-expanded', String(!hint.hidden));
+  };
   $('#agent-model-close').onclick = () => { if(!extensionsBusy)settingsDialog.close(); };
   settingsDialog.addEventListener('cancel',event=>{if(extensionsBusy)event.preventDefault();});
   settingsDialog.addEventListener('close',()=>{
     if(skillAddMenu.matches(':popover-open'))skillAddMenu.hidePopover();
     $('#agent-api-key').value = '';
+    $('#agent-api-key-hint').hidden = true;
+    $('#agent-key-help').setAttribute('aria-expanded', 'false');
     closeMcpEditor();
     skillBuilder.hidden = true;
     setSkillDetail();

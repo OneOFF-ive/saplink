@@ -4,6 +4,8 @@ export const writeTools = new Set([
   'run_atc',
   'run_unit_tests',
   'create_program',
+  'create_oo_object',
+  'create_test_include',
   'create_ddic_object',
   'create_function_group',
   'create_function_module',

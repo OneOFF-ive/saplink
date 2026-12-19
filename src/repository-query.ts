@@ -8,13 +8,17 @@ import { fieldName } from './data-query.js';
 const uri = z.string().min(1).max(2048).describe('Relative ADT object URI returned by SAP search or a prior tool. No full URL, query or fragment.');
 const name = z.string().regex(/^(?:\/[A-Za-z0-9_]+\/)?[A-Za-z0-9_]+$/).max(128);
 const limit = z.number().int().min(1).max(500).default(100);
+const maxDdicDepth = 16;
 const line = z.number().int().min(1).max(1000000).describe('One-based line in the active source.');
 const column = z.number().int().min(1).max(1000000).describe('One-based column in the active source (UTF-16 code units).');
 const position = { object_uri: uri, line, column };
 
 export const repositorySchemas = {
   get_ddic_definition: z.object({ entity_name: name.describe('DDIC table, structure or supported CDS entity name.'),
-    field_name: name.optional().describe('Optional exact field name.'), limit }).strict(),
+    field_name: name.optional().describe('Exact field name. Searches referenced structures when needed.'),
+    field_path: z.array(name).min(1).max(maxDdicDepth).optional().describe('Ordered component names from the entity to the target field. Use instead of field_name.'),
+    max_metadata_requests: z.number().int().min(1).max(64).default(24).describe('Maximum DDIC metadata requests for structure traversal, including the root request.'), limit }).strict()
+    .refine(p => !(p.field_name && p.field_path), 'Provide field_name or field_path, not both'),
   get_data_element: z.object({ data_element_uri: uri }).strict(),
   get_domain_values: z.object({ domain_uri: uri, limit }).strict(),
   get_odata_service_binding: z.object({ object_uri: uri, limit }).strict(),
@@ -27,13 +31,14 @@ export const repositorySchemas = {
 };
 export type RepositoryTool = keyof typeof repositorySchemas;
 export type RepositoryInput = {
-  entity_name?: string; field_name?: string; data_element_uri?: string; domain_uri?: string;
+  entity_name?: string; field_name?: string; field_path?: string[]; max_metadata_requests?: number;
+  data_element_uri?: string; domain_uri?: string;
   object_uri?: string; line?: number; column?: number; end_column?: number;
   implementation?: boolean; direction?: 'super' | 'sub'; limit?: number;
 };
 const coverage = 'SAP version, authorization and index coverage apply. Empty results do not prove absence. No pagination cursor.';
 export const repositoryDescriptions: Record<RepositoryTool, string> = {
-  get_ddic_definition: 'Read DDIC/CDS field definitions: types, lengths, keys, data elements and available labels. Optional field_name filters returned metadata locally; SAP may return the whole entity. Active backend metadata only; not business rows. Nested elements are flattened with parent indexes; limit bounds total returned elements. Support varies by backend.',
+  get_ddic_definition: 'Read active DDIC/CDS field definitions. Use field_path for a specific nested component or field_name for an exact name. Structure references can be searched up to 16 levels with a configurable max_metadata_requests (default 24, maximum 64). limit bounds returned elements. Support varies by backend.',
   get_data_element: 'Read active data element metadata, labels and type/domain information. Obtain data_element_uri from search_objects (DTEL), not by constructing a path. Domain typeName is backend metadata, not a business table.',
   get_domain_values: 'Read active domain metadata and fixed values/ranges, preserving raw strings and leading zeros. Obtain domain_uri from search_objects (DOMA). Fixed values are not all business-valid values; a value table is not automatically a validated check table. Does not query value tables.',
   get_odata_service_binding: 'Read an active RAP OData service binding and its protocol and linked service definitions. Obtain object_uri from search_objects with type SRVB. To read a linked service definition, use read_source with its SRVD object URI. This tool reads ADT design-time metadata only.',
@@ -179,20 +184,85 @@ export class RepositoryQueries {
     return checked;
   }
 
-  private async ddicDefinition(entityName: string): Promise<DefinitionNode> {
+  private async ddicDefinition(entityName: string): Promise<{ root: DefinitionNode; genericStructure: boolean }> {
+    let generic: DefinitionNode | undefined;
+    let genericFailure: unknown;
+    try {
+      generic = await this.genericDdicDefinition(entityName);
+      if (generic.type === 'TABL/DS') return { root: generic, genericStructure: true };
+    } catch (error) {
+      const failure = safeError(error);
+      const status = (failure.details as { http_status?: number } | undefined)?.http_status;
+      if (failure.code !== 'INVALID_BACKEND_RESPONSE' && ![404, 405, 500, 501].includes(status ?? 0)) throw error;
+      genericFailure = error;
+    }
     try {
       const root = await this.reader.ddicElement([entityName], false, false, false);
       if (root?.name && root.type) {
         if (root.name.toUpperCase() !== entityName.toUpperCase())
           malformed('DDIC metadata does not match the requested entity');
-        return root;
+        return { root, genericStructure: false };
       }
     } catch (error) {
       const status = (safeError(error).details as { http_status?: number } | undefined)?.http_status;
       // Do not retry authentication/authorization failures via another endpoint.
       if (!status || ![404, 405, 500, 501].includes(status)) throw error;
     }
-    return this.genericDdicDefinition(entityName);
+    if (!generic) throw genericFailure;
+    return { root: generic, genericStructure: false };
+  }
+
+  private async selectDdicFields(root: DefinitionNode, field: string | undefined, path: string[] | undefined,
+      expand: boolean, maxRequests: number): Promise<DefinitionNode[]> {
+    const cache = new Map([[root.name.toUpperCase(), root]]);
+    let requests = 1;
+    let visited = 0;
+    let incomplete = false;
+    const children = async (node: DefinitionNode, ancestors: string[], depth: number) => {
+      if (node.children.length || !expand) return { nodes: node.children, ancestors };
+      const props = (node.properties as { elementProps?: { ddicDataType?: string; ddicDataElement?: string } }).elementProps;
+      const reference = props?.ddicDataElement?.toUpperCase();
+      if (props?.ddicDataType?.toLowerCase() !== 'stru' || !reference || !name.safeParse(reference).success)
+        return { nodes: [], ancestors };
+      if (ancestors.includes(reference)) return { nodes: [], ancestors };
+      let target = cache.get(reference);
+      if (depth >= maxDdicDepth || (!target && requests >= maxRequests)) {
+        incomplete = true;
+        return { nodes: [], ancestors };
+      }
+      if (!target) {
+        requests++;
+        target = await this.genericDdicDefinition(reference);
+        cache.set(reference, target);
+      }
+      return { nodes: target.children, ancestors: [...ancestors, reference] };
+    };
+    const matches: DefinitionNode[] = [];
+    const visit = async (nodes: DefinitionNode[], ancestors: string[], depth: number): Promise<void> => {
+      for (const node of nodes) {
+        if (expand && ++visited > 10000) {
+          incomplete = true;
+          return;
+        }
+        const component = node.name.toUpperCase();
+        if (path && component !== path[depth - 1]) continue;
+        if (path ? depth === path.length : component === field) {
+          matches.push(node);
+          continue;
+        }
+        if (expand && depth >= maxDdicDepth && node.children.length) {
+          incomplete = true;
+          continue;
+        }
+        const next = await children(node, ancestors, depth);
+        await visit(next.nodes, next.ancestors, depth + 1);
+      }
+    };
+    await visit(root.children, [root.name.toUpperCase()], 1);
+    if (incomplete) throw new AppError('DDIC_SEARCH_INCOMPLETE',
+      'DDIC field search reached a traversal limit. Use field_path or increase max_metadata_requests if the request budget was exhausted.',
+      { max_metadata_requests: maxRequests, metadata_requests: requests, max_depth: maxDdicDepth });
+    return matches;
   }
   private async genericDdicDefinition(entityName: string) {
     const response = await this.reader.httpClient.request('/sap/bc/adt/ddic/elementinfo', {
@@ -230,24 +300,18 @@ export class RepositoryQueries {
     switch (tool) {
       case 'get_ddic_definition': {
         const p = repositorySchemas[tool].parse(input);
-        const path = [p.entity_name.toUpperCase(), ...(p.field_name ? [p.field_name.toUpperCase()] : [])];
-        let root = await this.ddicDefinition(path[0]);
-        if (p.field_name) {
-          // Older backends ignore additional path segments and return the whole
-          // entity. Select matching fields locally before applying the limit.
-          const matches: DefinitionNode[] = [];
-          const pending = [...(root.children ?? [])].reverse();
-          while (pending.length) {
-            const node = pending.pop()!;
-            if (node.name?.toUpperCase() === path[1]) matches.push(node);
-            else for (let i = (node.children?.length ?? 0) - 1; i >= 0; i--) pending.push(node.children[i]);
-          }
+        const entity = p.entity_name.toUpperCase();
+        const field = p.field_name?.toUpperCase();
+        const path = p.field_path?.map(component => component.toUpperCase());
+        let { root, genericStructure } = await this.ddicDefinition(entity);
+        if (field || path) {
+          const matches = await this.selectDdicFields(root, field, path, genericStructure, p.max_metadata_requests);
           if (!matches.length) throw new AppError('DDIC_FIELD_NOT_FOUND',
-            'Requested field was not found in the metadata returned by SAP', { entity_name: path[0], field_name: path[1] });
+            'Requested field was not found in the metadata returned by SAP', { entity_name: entity, field_name: field, field_path: path });
           root = { ...root, children: matches };
         }
         const result = flattenTree<DefinitionNode>(root, n => n.children ?? [], p.limit);
-        return { entity_name: path[0], field_name: path[1], version: 'active', ...result,
+        return { entity_name: entity, field_name: field, field_path: path, version: 'active', ...result,
           items: result.items.map(({ node, parent_index }) => ({ name: node.name, type: node.type,
             parent_index, properties: node.properties })),
           limitations: ['Only metadata exposed by SAP; extension views and secondary objects were not explicitly requested.', 'INCLUDE expansion follows the backend response; table-type references are not recursively expanded.'] };

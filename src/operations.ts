@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { qualitySchemas, qualityObject, type QualityInput, type QualityTool } from './quality-tools.js';
 import { repositorySchemas, type RepositoryInput, type RepositoryTool } from './repository-query.js';
 import { searchEnhancements } from './enhancements.js';
-import { AdtBackend, adtUri, programUri, functionGroupUri, isFunctionGroup, compareSavedSource, savedSourceHash, definitionCommentsHash, type Backend, type Version, type ProgramKind, type Source, type GroupSnapshot, type BatchActivationResult } from './adt.js';
+import { AdtBackend, adtUri, functionGroupUri, isFunctionGroup, compareSavedSource, savedSourceHash, definitionCommentsHash, type Backend, type Version, type ProgramKind, type Source, type GroupSnapshot, type BatchActivationResult } from './adt.js';
 import { ConfigStore, digest, writePolicy, type Connection, type Credentials } from './config.js';
 import { AuditLog } from './audit.js';
 import { AppError, safeError } from './errors.js';
@@ -16,7 +16,7 @@ import { targetFingerprint } from './connection-identity.js';
 import { WriteApprovalStore, isControlledOperation, parseControlledOperation } from './write-approval.js';
 import { reserveWriteRequest } from './write-requests.js';
 import { toolSchemas } from './tool-definitions.js';
-import { sourceObjectUri,ddicUriName } from './adt-uri.js';
+import { sourceObjectUri, transportObjectUri, ddicUriName, ooCreationUri, type OoKind } from './adt-uri.js';
 import { ddicCreationUri,ddicTypes,verifyDdicDefinition,verifyDdicUpdate,type DdicKind } from './ddic-definition.js';
 
 export type Input = RepositoryInput & QualityInput & {
@@ -40,6 +40,7 @@ export type Input = RepositoryInput & QualityInput & {
   request_id?: string;
   approval_id?: string;
   program_kind?: ProgramKind;
+  oo_kind?: OoKind;
   ddic_kind?: DdicKind;
   function_group_uri?: string;
   table_name?: string;
@@ -554,7 +555,7 @@ export class Operations {
         if (!backend.createTransportRequest || !backend.verifyTransportRequest || !backend.transportRequirement) {
           throw new AppError('CAPABILITY_UNSUPPORTED', 'Transport request creation or verification is unavailable');
         }
-        const object = programUri(input.object_uri!);
+        const object = transportObjectUri(input.object_uri!);
         if (object !== input.object_uri)
           throw new AppError('INVALID_URI', 'Provide an object URI, not its source URI');
         if (input.package_name!.toUpperCase() === '$TMP')
@@ -661,6 +662,59 @@ export class Operations {
             }
           };
         });
+      }
+      case 'create_test_include': {
+        const p = toolSchemas.create_test_include.parse(input);
+        const owner = p.object_uri;
+        if (!backend.createTestInclude)
+          throw new AppError('CAPABILITY_UNSUPPORTED', 'Test Include creation is unavailable');
+        await this.requireTransport(backend, owner, await backend.packageOf(owner), 'U', p.transport_task);
+        await context.event('started');
+        return this.locked(backend, owner, context, async handle => {
+          const current = await backend.read(owner, p.version);
+          const draft = p.version === 'inactive' ? current : await backend.read(owner, 'inactive').catch(error => {
+            if (['OBJECT_NOT_FOUND', 'VERSION_UNAVAILABLE'].includes(safeError(error).code)) return undefined;
+            throw error;
+          });
+          for (const source of new Set([current, draft])) {
+            if (!source) continue;
+            if (!source.class_includes)
+              throw new AppError('CAPABILITY_UNSUPPORTED', 'Cannot verify the class Include list');
+            const existing = source.class_includes.find(part => part.kind === 'testclasses');
+            if (existing) throw new AppError('OBJECT_EXISTS', 'Read the existing test Include instead of creating it again',
+              { object_uri: existing.object_uri, version: source.version });
+          }
+          if (current.revision !== p.expected_revision || (p.version === 'active' && draft))
+            throw new AppError('VERSION_CONFLICT', 'Read and review the latest class source, preferring inactive');
+          await context.event('version_checked');
+          await backend.createTestInclude!(owner, handle, p.transport_task, () => { context.dispatched = true; });
+          context.confirmed = true;
+          await context.event('created');
+          const parent = await backend.read(owner, 'inactive');
+          const uri = parent.class_includes?.find(part => part.kind === 'testclasses')?.object_uri;
+          if (uri !== owner + '/includes/testclasses')
+            throw new AppError('VERIFY_FAILED', 'SAP accepted creation but the test Include could not be verified', { object_uri: owner });
+          const created = await backend.read(uri, 'inactive');
+          await context.event('verified');
+          return { object_uri: uri, class_uri: owner, version: created.version, revision: created.revision, activated: false,
+            next_action: { tool: 'read_source', arguments: { connection_id: connection.connection_id,
+              object_uri: uri, version: 'inactive' } } };
+        });
+      }
+      case 'create_oo_object': {
+        const p = toolSchemas.create_oo_object.parse(input);
+        if (!backend.createOo) throw new AppError('CAPABILITY_UNSUPPORTED', 'Class and interface creation is unavailable');
+        const object = ooCreationUri(p.oo_kind, p.name);
+        await this.requireTransport(backend, object, p.package_name, 'I', p.transport_task);
+        await context.event('started');
+        const uri = await backend.createOo(p.oo_kind, p.name, p.description, p.package_name, p.transport_task,
+          () => { context.dispatched = true; });
+        if (uri !== object) throw new AppError('VERIFY_FAILED', 'Created object differs from the requested object');
+        context.confirmed = true;
+        await context.event('created');
+        return { object_uri: uri, oo_kind: p.oo_kind, activated: false,
+          next_action: { tool: 'read_source', arguments: { connection_id: connection.connection_id,
+            object_uri: uri, version: 'inactive' } } };
       }
       case 'create_program': {
         await this.requireTransport(backend, `/sap/bc/adt/programs/${input.program_kind === 'include' ? 'includes' : 'programs'}/${encodeURIComponent(input.name!.toLowerCase())}`, input.package_name!, 'I', input.transport_task);
@@ -794,7 +848,7 @@ export class Operations {
           if (!current || current.revision !== input.expected_revision)
             throw conflict('Source changed; read it again');
           if (input.source_uri && current.source_uri !== input.source_uri)
-            throw new AppError('INVALID_URI', 'Source is not the discovered main source');
+            throw new AppError('INVALID_URI', 'Source does not match the discovered source URI');
           saveState.source_uri = current.source_uri;
           // An inactive draft must not be silently overwritten from an active revision.
           if (current.version === 'active') {

@@ -57,6 +57,7 @@ test('save comparison ignores blank lines but preserves nonblank content and lit
 });
 class FakeBackend implements Backend {
   quality?: Backend['quality'];
+  createOo?: Backend['createOo'];
   createDdic?: Backend['createDdic'];
   active = 'REPORT ztest.'; inactive: string | undefined;
   saves = 0; locks = 0; unlocks = 0; failUnlock = false; uncertain = false; activationPass = true;
@@ -67,7 +68,7 @@ class FakeBackend implements Backend {
   async read(uri: string, version: Version) {
     const code = version === 'active' ? this.active : this.inactive;
     if (code === undefined) throw new AppError('VERSION_UNAVAILABLE', 'No inactive source');
-    return sourceResult(this.connection, uri, `${uri}/source/main`, code, version);
+    return sourceResult(this.connection, uri, uri.includes('/oo/classes/') && uri.includes('/includes/') ? uri : `${uri}/source/main`, code, version);
   }
   async packageOf() { return '$TMP'; }
   async transportRequirement(): Promise<'required' | 'not_required'> { return 'required'; }
@@ -179,12 +180,15 @@ test('Dictionary updates enforce the original kind, name and revision before sav
   }finally{await f.cleanup();}
 });
 
-test('Dictionary change drafts show the reviewed diff, save inactive DDL, and verify activation',async()=>{
+for (const [uri, code, old_text, new_text] of [
+  ['/sap/bc/adt/ddic/structures/zexample', 'define structure zexample {\n  id : abap.int4;\n}', '  id : abap.int4;', '  id : abap.int4;\n  extra : abap.int4;'],
+  ['/sap/bc/adt/oo/classes/zcl_example', 'CLASS zcl_example DEFINITION PUBLIC. PUBLIC SECTION. METHODS run. ENDCLASS.\nCLASS zcl_example IMPLEMENTATION. METHOD run. RETURN. ENDMETHOD. ENDCLASS.', 'RETURN.', 'CHECK 1 = 1.'],
+  ['/sap/bc/adt/oo/classes/zcl_example/includes/macros', 'DEFINE log. WRITE 1. END-OF-DEFINITION.', 'WRITE 1.', 'WRITE 2.'],
+  ['/sap/bc/adt/oo/interfaces/zif_example', 'INTERFACE zif_example PUBLIC. METHODS run. ENDINTERFACE.', 'METHODS run.', 'METHODS run IMPORTING input TYPE i.']
+]) test(`Change drafts show the reviewed diff, save inactive source and verify activation for ${uri}`,async()=>{
   const f=await workflowApiFixture();
   const runtime=new AgentRuntime(f.store,{credentials,factory:()=>f.backend});
-  const uri='/sap/bc/adt/ddic/structures/zexample';
-  const code='define structure zexample {\n  id : abap.int4;\n}';
-  const edited=code.replace('  id : abap.int4;','  id : abap.int4;\n  extra : abap.int4;');
+  const edited=code.replace(old_text,new_text);
   try{
     f.backend.active=code;f.backend.inactive=undefined;
     const task=await runtime.tasks.get(f.task.id);
@@ -193,8 +197,8 @@ test('Dictionary change drafts show the reviewed diff, save inactive DDL, and ve
     task.source_reads=[{artifact_id,object_uri:uri,revision:data.revision,read_source:true,
       total_characters:data.source.length,ranges:[[0,data.source.length]]}];
     const drafts=new ClientDrafts(f.store,runtime.tasks,f.operations);
-    const change=await drafts.publishChange(task,{source_artifact_id:artifact_id,summary:'增加字段',
-      edits:[{old_text:'  id : abap.int4;',new_text:'  id : abap.int4;\n  extra : abap.int4;'}]},text=>text);
+    const change=await drafts.publishChange(task,{source_artifact_id:artifact_id,summary:'修改主源码',
+      edits:[{old_text,new_text}]},text=>text);
     const review=await runtime.draftDetail(task.id,'change',change.change_id);
     assert.equal(review.diff?.added_lines,1);assert.equal(f.backend.saves,0);
     const saved=await runtime.saveDraft(task.id,'change',change.change_id,change.artifact_id);
@@ -203,6 +207,68 @@ test('Dictionary change drafts show the reviewed diff, save inactive DDL, and ve
     const activated=await runtime.activateDraft(task.id,'change',change.change_id,change.artifact_id,false);
     assert.equal(activated.activation,'completed');assert.equal(f.backend.active,edited);
   }finally{await runtime.close();await f.cleanup();}
+});
+
+test('test Include creation locks the class, checks revision, verifies the result and prevents duplicates', async () => {
+  const f = await fixture();
+  const owner = '/sap/bc/adt/oo/classes/zcl_demo';
+  const uri = owner + '/includes/testclasses';
+  const connection_id = f.connection.connection_id;
+  const main = sourceResult(connection_id, owner, owner + '/source/main', 'CLASS zcl_demo DEFINITION.', 'inactive');
+  const part = sourceResult(connection_id, uri, uri, '* generated', 'inactive');
+  let calls = 0;
+  f.backend.read = async object => object === uri ? part : {
+    ...main, class_includes: calls ? [{kind:'testclasses', object_uri:uri}] : []
+  };
+  const backend: Backend = f.backend;
+  backend.createTestInclude = async (object, handle, task, dispatch) => {
+    assert.equal(object, owner);
+    assert.equal(handle, 'private-lock-handle');
+    assert.equal(task, undefined);
+    dispatch();
+    calls++;
+  };
+  const create = (expected_revision: string) => f.operations.run('create_test_include', {
+    connection_id, object_uri: owner, version: 'inactive', expected_revision, request_id: randomUUID()
+  });
+  try {
+    const stale = await create('0'.repeat(64));
+    assert.equal(stale.error?.code, 'VERSION_CONFLICT');
+    assert.equal(stale.write_dispatched, false);
+    const created = await create(main.revision);
+    assert.deepEqual(created.data, { object_uri:uri, class_uri:owner, version:'inactive', revision:part.revision,
+      activated:false, next_action:{tool:'read_source', arguments:{connection_id, object_uri:uri, version:'inactive'}} });
+    const duplicate = await create(main.revision);
+    assert.equal(duplicate.error?.code, 'OBJECT_EXISTS');
+    assert.equal(duplicate.write_dispatched, false);
+    assert.equal(calls, 1);
+    assert.equal(f.backend.locks, 3);
+    assert.equal(f.backend.unlocks, 3);
+  } finally { await f.cleanup(); }
+});
+
+test('OO creation checks CTS, binds the shell identity and returns the inactive read step', async () => {
+  const f = await fixture();
+  try {
+    let calls = 0;
+    f.backend.createOo = async (kind, name, _description, _pkg, _transport, dispatch) => {
+      dispatch();
+      calls++;
+      return '/sap/bc/adt/oo/' + (kind === 'class' ? 'classes/' : 'interfaces/') + name.toLowerCase();
+    };
+    for (const oo_kind of ['class', 'interface'] as const) {
+      const base = { connection_id: f.connection.connection_id, oo_kind, name: 'ZEXAMPLE',
+        package_name: 'ZPKG', description: 'Example' };
+      const blocked = await f.operations.run('create_oo_object', { ...base, request_id: randomUUID() });
+      assert.equal(blocked.error?.code, 'TRANSPORT_REQUIRED');
+      const result = await f.operations.run('create_oo_object', { ...base, package_name: '$TMP', request_id: randomUUID() });
+      const object_uri = '/sap/bc/adt/oo/' + (oo_kind === 'class' ? 'classes/' : 'interfaces/') + 'zexample';
+      assert.deepEqual(result.data, { object_uri, oo_kind, activated: false, next_action: {
+        tool: 'read_source', arguments: { connection_id: base.connection_id, object_uri, version: 'inactive' }
+      } });
+    }
+    assert.equal(calls, 2);
+  } finally { await f.cleanup(); }
 });
 
 test('workflow review binds the target, complete source and ordered steps without writing', async () => {

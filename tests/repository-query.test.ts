@@ -27,7 +27,7 @@ const domainXml = `<doma:domain xmlns:doma="http://www.sap.com/adt/ddic/domains"
 <doma:fixValue><doma:low>123456789012345678.90</doma:low><doma:text>Exact</doma:text></doma:fixValue>
 </doma:fixValues></doma:valueInformation></doma:content></doma:domain>`;
 
-async function fixture(status = 200, ddlBody?: string, genericBody?: string, genericStatus = status) {
+async function fixture(status = 200, ddlBody?: string, genericBody?: string | Record<string, string>, genericStatus = status) {
   const calls: { url: URL; method?: string; body: string; session?: string }[] = [];
   const server = createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk;
@@ -42,8 +42,9 @@ async function fixture(status = 200, ddlBody?: string, genericBody?: string, gen
     if (status !== 200 && url.pathname !== '/sap/bc/adt/ddic/elementinfo') { res.end('<error/>'); return; }
     switch (url.pathname) {
       case '/sap/bc/adt/ddic/elementinfo':
-        res.statusCode = genericBody === undefined ? (genericStatus === 200 ? 404 : genericStatus) : genericStatus;
-        res.end(genericBody ?? '<error/>'); break;
+        const metadata = typeof genericBody === 'string' ? genericBody : genericBody?.[url.searchParams.get('path') ?? ''];
+        res.statusCode = metadata === undefined ? (genericStatus === 200 ? 404 : genericStatus) : genericStatus;
+        res.end(metadata ?? '<error/>'); break;
       case '/sap/bc/adt/ddic/ddl/elementinfo':
         if (ddlBody !== undefined) { res.end(ddlBody); break; }
         res.end(`<abapsource:elementInfo xmlns:abapsource="http://www.sap.com/adt/abapsource" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="EKKO" adtcore:type="TABL/DT">
@@ -137,7 +138,7 @@ test('DDIC, data element, domain and OO queries use stateless read-only HTTP and
     assert.equal(ddic.items[1].properties.elementProps.ddicLength, 10);
     assert.equal(ddic.returned_count, 2);
     assert.equal(ddic.truncated, false);
-    const request = f.calls[0];
+    const request = f.calls.find(call => call.url.pathname === '/sap/bc/adt/ddic/ddl/elementinfo')!;
     assert.deepEqual(request.url.searchParams.getAll('path'), ['EKKO']);
     assert.equal(request.url.searchParams.get('getExtensionViews'), 'false');
     const dtel: any = await f.backend.inspectRepository('get_data_element', { data_element_uri: '/sap/bc/adt/ddic/dataelements/zstatus' });
@@ -249,7 +250,7 @@ const structureElementInfo = `<s:elementInfo xmlns:s="http://www.sap.com/adt/aba
 <s:elementInfo c:name="CHILD_TABLE" c:type="TABL/DTF"><s:properties><s:entry s:key="ddicDataType">ttyp</s:entry><s:entry s:key="ddicDataElement">ZCHILD_T</s:entry></s:properties></s:elementInfo>
 </s:elementInfo>`;
 
-test('structures use generic DDIC metadata when the DDL endpoint returns an empty elementInfo', async () => {
+test('structures use generic DDIC metadata without requesting the DDL endpoint', async () => {
   const f = await fixture(200, emptyElementInfo, structureElementInfo);
   try {
     const result: any = await f.backend.inspectRepository('get_ddic_definition', { entity_name: 'ZSTRUCTURE' });
@@ -264,9 +265,9 @@ test('structures use generic DDIC metadata when the DDL endpoint returns an empt
     assert.equal(result.items[3].properties.elementProps.ddicDataType, 'ttyp');
     assert.equal(result.items[3].properties.elementProps.ddicDataElement, 'ZCHILD_T');
     assert.equal(result.truncated, false);
-    assert.equal(f.calls.length, 2);
-    assert.equal(f.calls[1].url.pathname, '/sap/bc/adt/ddic/elementinfo');
-    assert.equal(f.calls[1].url.searchParams.get('path'), 'ZSTRUCTURE');
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url.pathname, '/sap/bc/adt/ddic/elementinfo');
+    assert.equal(f.calls[0].url.searchParams.get('path'), 'ZSTRUCTURE');
     assert.ok(f.calls.every(call => call.method === 'GET' && call.session === 'stateless'));
   } finally { await f.close(); }
 });
@@ -288,12 +289,40 @@ test('generic DDIC fallback retains field filtering, bounded results and missing
   } finally { await f.close(); }
 });
 
+test('DDIC structure traversal follows exact paths and enforces the caller request budget', async () => {
+  const structure = (name: string, field: string, reference?: string) =>
+    `<elementInfo name="${name}" type="TABL/DS"><elementInfo name="${field}" type="TABL/DTF"><properties>
+      <entry key="ddicDataType">${reference ? 'stru' : 'string'}</entry>
+      ${reference ? `<entry key="ddicDataElement">${reference}</entry>` : ''}
+    </properties></elementInfo></elementInfo>`;
+  const f = await fixture(200, undefined, {
+    ZOUTER: structure('ZOUTER', 'REQUEST', 'ZREQUEST'),
+    ZREQUEST: structure('ZREQUEST', 'HEADER', 'ZHEADER'),
+    ZHEADER: structure('ZHEADER', 'LFART')
+  });
+  try {
+    const input = { entity_name: 'ZOUTER', field_path: ['request', 'header', 'lfart'] };
+    await assert.rejects(f.backend.inspectRepository('get_ddic_definition', { ...input, max_metadata_requests: 2 }),
+      error => safeError(error).code === 'DDIC_SEARCH_INCOMPLETE');
+    assert.deepEqual(f.calls.splice(0).map(call => call.url.searchParams.get('path')), ['ZOUTER', 'ZREQUEST']);
+    const result: any = await f.backend.inspectRepository('get_ddic_definition', { ...input, max_metadata_requests: 3 });
+    assert.equal(result.items[1].name, 'LFART');
+    assert.deepEqual(result.field_path, ['REQUEST', 'HEADER', 'LFART']);
+    assert.deepEqual(f.calls.splice(0).map(call => call.url.searchParams.get('path')), ['ZOUTER', 'ZREQUEST', 'ZHEADER']);
+    const byName: any = await f.backend.inspectRepository('get_ddic_definition', { entity_name: 'ZOUTER', field_name: 'LFART' });
+    assert.equal(byName.items[1].name, 'LFART');
+    assert.throws(() => toolSchemas.get_ddic_definition.parse({
+      ...input, connection_id: randomUUID(), field_name: 'LFART'
+    }));
+  } finally { await f.close(); }
+});
+
 for (const status of [404, 405, 500, 501]) {
-  test('generic DDIC fallback recovers DDL HTTP ' + status, async () => {
-    const f = await fixture(status, undefined, structureElementInfo, 200);
+  test('DDL metadata remains available when generic DDIC returns HTTP ' + status, async () => {
+    const f = await fixture(200, undefined, undefined, status);
     try {
-      const result: any = await f.backend.inspectRepository('get_ddic_definition', { entity_name: 'ZSTRUCTURE' });
-      assert.equal(result.items[0].type, 'TABL/DS');
+      const result: any = await f.backend.inspectRepository('get_ddic_definition', { entity_name: 'EKKO' });
+      assert.equal(result.items[0].type, 'TABL/DT');
       assert.equal(f.calls.length, 2);
     } finally { await f.close(); }
   });
@@ -301,7 +330,7 @@ for (const status of [404, 405, 500, 501]) {
 
 for (const status of [401, 403]) {
   test('DDIC authorization error ' + status + ' never triggers endpoint fallback', async () => {
-    const f = await fixture(status, undefined, structureElementInfo, 200);
+    const f = await fixture(200, undefined, structureElementInfo, status);
     try {
       await assert.rejects(f.backend.inspectRepository('get_ddic_definition', { entity_name: 'ZSTRUCTURE' }),
         error => safeError(error).code === (status === 401 ? 'AUTH_FAILED' : 'HTTP_FORBIDDEN'));

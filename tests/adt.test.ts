@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { AdtBackend, programUri } from '../src/adt.js';
+import { sourceObjectUri } from '../src/adt-uri.js';
 import { connectionSchema } from '../src/config.js';
 import { safeError } from '../src/errors.js';
 import { XMLParser } from 'fast-xml-parser';
@@ -99,9 +100,25 @@ test('writable URIs accept Program and Include main sources but reject other obj
     '/sap/bc/adt/programs/includes/../ztest']) assert.throws(() => programUri(uri));
 });
 
-for (const [kind, type, programType] of [['includes', 'PROG/I', 'include'], ['programs', 'PROG/P', 'modulePool'], ['programs', 'PROG/P', 'subroutinePool']]) {
+test('OO writes accept only known object and class Include paths', () => {
+  const object = '/sap/bc/adt/oo/classes/%2facme%2fztest';
+  assert.equal(sourceObjectUri(object + '/source/main'), object);
+  assert.equal(sourceObjectUri(object + '/includes/testclasses'), object + '/includes/testclasses');
+  assert.throws(() => sourceObjectUri('/sap/bc/adt/oo/interfaces/zif_test/includes/macros'));
+  for (const suffix of ['/includes/unknown', '/includes/main', '/source/main/includes/macros', '/source/other', '/methods/run', '%2fother', '?version=active']) {
+    assert.throws(() => sourceObjectUri(object + suffix));
+  }
+});
+
+for (const [kind, type, programType] of [
+  ['includes', 'PROG/I', 'include'], ['programs', 'PROG/P', 'modulePool'], ['programs', 'PROG/P', 'subroutinePool'],
+  ['classes', 'CLAS/OC', 'class'], ['interfaces', 'INTF/OI', 'interface']
+]) {
   test(`ADT ${type} ${programType} supports package lookup, locking, save and activation`, async () => {
-    const object = `/sap/bc/adt/programs/${kind}/ztest`;
+    const oo = kind === 'classes' || kind === 'interfaces';
+    const object = `/sap/bc/adt/${oo ? 'oo' : 'programs'}/${kind}/ztest`;
+    let metadataName = 'ZTEST';
+    let main = 'source/main';
     let code = '* test source'; let saved = '';
     const server = createServer(async (req, res) => {
       const url = new URL(req.url!, 'http://local'); let body = ''; for await (const chunk of req) body += chunk;
@@ -110,6 +127,12 @@ for (const [kind, type, programType] of [['includes', 'PROG/I', 'include'], ['pr
       else if (url.pathname.endsWith('/nodepath')) res.end(`<projectexplorer:nodepath xmlns:projectexplorer="test" xmlns:adtcore="http://www.sap.com/adt/core"><projectexplorer:objectLinkReferences><objectLinkReference adtcore:name="$TMP" adtcore:type="DEVC/K" adtcore:uri="/sap/bc/adt/packages/%24tmp"/></projectexplorer:objectLinkReferences></projectexplorer:nodepath>`);
       else if (url.pathname === object && url.searchParams.get('_action') === 'LOCK') res.end('<asx:abap xmlns:asx="http://www.sap.com/abapxml"><asx:values><DATA><LOCK_HANDLE>handle</LOCK_HANDLE></DATA></asx:values></asx:abap>');
       else if (url.pathname === object && url.searchParams.get('_action') === 'UNLOCK') res.end('');
+      else if (url.pathname === object && oo) {
+        const attrs = `xmlns:adtcore="http://www.sap.com/adt/core" xmlns:abapsource="http://www.sap.com/adt/abapsource" adtcore:name="${metadataName}" adtcore:type="${type}" adtcore:version="${url.searchParams.get('version') ?? 'active'}"`;
+        res.end(kind === 'classes'
+          ? `<class:abapClass class:visibility="public" xmlns:class="http://www.sap.com/adt/oo/classes" xmlns:atom="http://www.w3.org/2005/Atom" ${attrs}><class:include class:includeType="main" abapsource:sourceUri="${main}"><atom:link rel="http://www.sap.com/adt/relations/source" href="${main}" type="text/plain"/></class:include></class:abapClass>`
+          : `<intf:abapInterface xmlns:intf="http://www.sap.com/adt/oo/interfaces" ${attrs} abapsource:sourceUri="${main}"/>`);
+      }
       else if (url.pathname === object) res.end(`<program:abapProgram xmlns:program="http://www.sap.com/adt/programs/programs" xmlns:adtcore="http://www.sap.com/adt/core" xmlns:abapsource="http://www.sap.com/adt/abapsource" adtcore:name="ZTEST" adtcore:type="${type}" adtcore:version="${url.searchParams.get('version') ?? 'active'}" program:programType="${programType}" abapsource:sourceUri="source/main"/>`);
       else if (url.pathname === `${object}/source/main` && req.method === 'PUT') { saved = body; res.statusCode = 204; res.end(); }
       else if (url.pathname === `${object}/source/main`) { res.setHeader('Content-Type', 'text/plain'); res.end(url.searchParams.get('version') === 'inactive' ? saved : code); }
@@ -126,6 +149,13 @@ for (const [kind, type, programType] of [['includes', 'PROG/I', 'include'], ['pr
       assert.equal((await backend.read(object, 'inactive')).source, '* changed source');
       await backend.unlock(object, handle); assert.equal((await backend.activate(object)).success, true);
       assert.equal((await backend.read(object, 'active')).source, '* changed source');
+      if (oo) {
+        main = '/sap/bc/adt/oo/classes/zother/source/main';
+        await assert.rejects(backend.read(object, 'active'), /inconsistent/);
+        metadataName = 'ZOTHER';
+        await assert.rejects(backend.packageOf(object), /inconsistent/);
+        await assert.rejects(backend.activate(object), /inconsistent/);
+      }
     } finally { await backend.close(); await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 }

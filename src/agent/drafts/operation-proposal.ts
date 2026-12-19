@@ -8,6 +8,8 @@ import type { AgentTask, TaskStore } from '../task-store.js';
 
 const common = { connection_id: true, request_id: true, approval_id: true, timeout_ms: true } as const;
 export const operationProposalInput = z.discriminatedUnion('tool', [
+  z.object({ tool: z.literal('create_test_include'), input: toolSchemas.create_test_include.omit(common) }).strict(),
+  z.object({ tool: z.literal('create_oo_object'), input: toolSchemas.create_oo_object.omit(common) }).strict(),
   z.object({ tool: z.literal('create_program'), input: toolSchemas.create_program.omit(common) }).strict(),
   z.object({ tool: z.literal('create_ddic_object'), input: toolSchemas.create_ddic_object.omit(common) }).strict(),
   z.object({ tool: z.literal('create_function_group'), input: toolSchemas.create_function_group.omit(common) }).strict(),
@@ -24,7 +26,7 @@ export const operationProposalTool: ModelTool = { type: 'function', function: {
 } };
 export const operationSummarySchema = z.object({
   id: z.uuid(), artifact_id: z.string().regex(/^[a-f0-9]{64}$/),
-  tool: z.enum(['create_program', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests']),
+  tool: z.enum(['create_program', 'create_oo_object', 'create_test_include', 'create_ddic_object', 'create_function_group', 'create_function_module', 'create_transport_request', 'activate_objects', 'run_atc', 'run_unit_tests']),
   created_at: z.iso.datetime(), approval_id: z.uuid().optional(), object_label:z.string().max(2048).optional()
 }).strict();
 export type OperationSummary = z.infer<typeof operationSummarySchema>;

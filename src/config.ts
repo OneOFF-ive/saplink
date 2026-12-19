@@ -88,8 +88,14 @@ function tokenName(value: unknown) {
   return parsed.data;
 }
 
+export const mcpNetworkSchema = z.object({
+  bind_address: z.string().max(64),
+  blocked_hosts: z.string().max(4096)
+}).strict();
+
 const configSchema = z.object({
   schema_version: z.literal(1),
+  mcp_network: mcpNetworkSchema.optional(),
   connections: z.array(connectionSchema),
   tokens: z.array(z.object({
     id: z.string(),
